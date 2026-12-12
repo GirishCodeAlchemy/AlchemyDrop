@@ -33,16 +33,17 @@ docs            PROGRESS.md, prompts/, adr/, benchmarks.md, compat.md, user guid
 ```
 
 ## 4. Toolchain & commands
-- Rust: pinned by `rust-toolchain.toml` (stable, `rustfmt`, `clippy`). Node: 24.x. Package manager: `npm`.
+- Rust: pinned by `rust-toolchain.toml` (exact stable version, `rustfmt`, `clippy`). Node: 24.x. Package manager: `npm`.
+- Walmart laptops: `export NPM_CONFIG_REGISTRY=https://npm.ci.artifacts.walmart.com/artifactory/api/npm/npme-npm` before any `npm` command (the proxy blocks public tarballs). If `cargo` is a broken mise shim, use `~/.cargo/bin/cargo`.
 - Full local gate (must pass before you declare a phase done):
   ```bash
   cargo xtask ci
   # == cargo fmt --all --check
+  #    npm --prefix web ci && npm --prefix web run lint && npm --prefix web run typecheck \
+  #      && npm --prefix web run test && npm --prefix web run build   # first: Rust embeds web/dist
   #    cargo clippy --workspace --all-targets --all-features -- -D warnings
   #    cargo test --workspace --all-features
   #    cargo build -p alchemydrop-cli --no-default-features --features tls   # headless build compiles
-  #    npm --prefix web ci && npm --prefix web run lint && npm --prefix web run typecheck \
-  #      && npm --prefix web run test && npm --prefix web run build
   #    cargo xtask gen-types --check                                           # TS types in sync with Rust DTOs
   ```
 - Run locally: `cargo xtask web && cargo run -p alchemydrop-cli -- share ./some-folder`

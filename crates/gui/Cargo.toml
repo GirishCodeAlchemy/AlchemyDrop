@@ -1,0 +1,22 @@
+[package]
+name = "alchemydrop-gui"
+description = "Native window (Tauri v2) for the AlchemyDrop sender, linked into the CLI binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+tauri = { version = "2", features = ["image-png"] }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[lints]
+workspace = true

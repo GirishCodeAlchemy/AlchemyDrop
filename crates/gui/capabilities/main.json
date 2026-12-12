@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Main window. M0 grants nothing; M5 adds the custom admin commands only.",
+  "windows": ["main"],
+  "permissions": []
+}

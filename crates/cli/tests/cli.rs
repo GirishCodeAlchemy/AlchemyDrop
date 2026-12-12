@@ -1,0 +1,210 @@
+//! End-to-end tests of the `alchemydrop` binary.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
+
+use assert_cmd::Command;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    process::{Child, Command as StdCommand, Stdio},
+    time::{Duration, Instant},
+};
+
+fn bin() -> Command {
+    Command::cargo_bin("alchemydrop").unwrap()
+}
+
+#[test]
+fn help_lists_every_command() {
+    let out = bin()
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    for cmd in ["share", "ui", "get", "doctor", "cert", "config"] {
+        assert!(text.contains(cmd), "--help is missing `{cmd}`");
+    }
+    assert!(text.contains("Exit codes"));
+}
+
+#[test]
+fn ui_and_browser_are_mutually_exclusive() {
+    bin()
+        .args(["share", ".", "--ui", "--browser"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn unimplemented_commands_exit_2_with_milestone() {
+    for (args, expect) in [
+        (vec!["get", "http://x/s/a#k=b"], "planned in M6"),
+        (vec!["doctor"], "planned in M7"),
+        (vec!["cert", "show"], "planned in M6"),
+        (vec!["config", "get", "port"], "planned in M7"),
+        (vec!["share", ".", "--tls"], "planned in M6"),
+        (vec!["share", ".", "--password"], "planned in M1"),
+        (vec!["share", ".", "--expire", "2h"], "planned in M1"),
+        (vec!["share", ".", "--max-downloads", "3"], "planned in M4"),
+        (vec!["share", ".", "--hash"], "planned in M3"),
+    ] {
+        let assert = bin().args(&args).assert().code(2);
+        let err = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+        assert!(err.contains("is not available yet"), "{args:?}: {err}");
+        assert!(err.contains(expect), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn nonexistent_path_exits_1() {
+    let assert = bin()
+        .args([
+            "share",
+            "/definitely/not/here",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+        ])
+        .assert()
+        .code(1);
+    let err = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(err.contains("path does not exist"), "{err}");
+}
+
+#[test]
+fn explicit_busy_port_exits_4() {
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    bin()
+        .args([
+            "share",
+            ".",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .assert()
+        .code(4);
+}
+
+struct Sharing {
+    child: Child,
+    lines: Vec<String>,
+}
+
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_share(extra: &[&str]) -> Sharing {
+    let exe = assert_cmd::cargo::cargo_bin("alchemydrop");
+    let mut child = StdCommand::new(exe)
+        .args([
+            "share",
+            ".",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--admin-port",
+            "0",
+        ])
+        .args(extra)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut lines = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(
+            n > 0 && Instant::now() < deadline,
+            "server never became ready: {lines:?}"
+        );
+        let done = line.contains("Press Ctrl+C");
+        lines.push(line.trim_end().to_string());
+        if done {
+            break;
+        }
+    }
+    // Keep draining stdout so the child never blocks on a full pipe.
+    std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        let _ = reader.read_to_end(&mut sink);
+    });
+    Sharing { child, lines }
+}
+
+fn field<'a>(lines: &'a [String], label: &str) -> &'a str {
+    lines
+        .iter()
+        .find_map(|l| l.trim_start().strip_prefix(label))
+        .unwrap_or_else(|| panic!("no `{label}` line in {lines:?}"))
+        .trim()
+}
+
+fn http_get(authority: &str, path: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(authority).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    let status = raw.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, raw)
+}
+
+#[test]
+fn share_serves_healthz_on_the_printed_url() {
+    let sharing = spawn_share(&[]);
+    let url = field(&sharing.lines, "URL:");
+    let authority = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap();
+    let (status, body) = http_get(authority, "/healthz");
+    assert_eq!(status, 200);
+    assert!(body.contains("\"status\":\"ok\""));
+    let (status, page) = http_get(authority, "/s/demo");
+    assert_eq!(status, 200);
+    assert!(page
+        .to_ascii_lowercase()
+        .contains("content-security-policy"));
+}
+
+#[test]
+fn browser_mode_dashboard_is_loopback_only() {
+    // BROWSER=true makes `webbrowser` a no-op on Linux; on macOS the open call
+    // may launch a browser, so tests only run the dashboard check headlessly.
+    if cfg!(target_os = "macos") && std::env::var_os("ALCHEMYDROP_TEST_OPEN_BROWSER").is_none() {
+        eprintln!("skipping on macOS to avoid launching a browser");
+        return;
+    }
+    let sharing = spawn_share(&["--browser"]);
+    let dash = field(&sharing.lines, "Dashboard:");
+    let url = dash.split_whitespace().next().unwrap();
+    let authority = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap();
+    assert!(authority.starts_with("127.0.0.1:"), "{authority}");
+    let (status, _) = http_get(authority, "/admin");
+    assert_eq!(status, 200);
+}

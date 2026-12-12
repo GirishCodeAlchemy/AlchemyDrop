@@ -1,0 +1,159 @@
+//! Command-line surface (final shape; unimplemented parts are stubs).
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::{net::IpAddr, path::PathBuf};
+
+/// Share files over the LAN. Receivers need only a browser.
+#[derive(Debug, Parser)]
+#[command(
+    name = "alchemydrop",
+    version,
+    about,
+    after_help = "Exit codes: 0 ok · 1 runtime error · 2 usage / not implemented · \
+                  3 no usable LAN interface · 4 requested port in use"
+)]
+pub struct Cli {
+    /// Increase log verbosity (-v info, -vv debug, -vvv trace). `RUST_LOG` overrides.
+    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    pub verbose: u8,
+
+    /// Log output format.
+    #[arg(long, value_enum, default_value_t = LogFormat::Text, global = true)]
+    pub log_format: LogFormat,
+
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Log output format.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum LogFormat {
+    /// Human-readable lines.
+    Text,
+    /// One JSON object per line.
+    Json,
+}
+
+/// Top-level commands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Share files and folders over the LAN.
+    Share(ShareArgs),
+    /// Open the native window with nothing shared yet.
+    Ui(NetArgs),
+    /// Download a share from the command line (parallel, resumable).
+    Get(GetArgs),
+    /// Diagnose network and environment problems.
+    Doctor,
+    /// Manage the TLS device identity.
+    Cert {
+        /// Action to run.
+        #[command(subcommand)]
+        action: CertAction,
+    },
+    /// Read or write configuration.
+    Config {
+        /// Action to run.
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+/// Network options shared by `share` and `ui`.
+#[derive(Debug, Clone, Args)]
+pub struct NetArgs {
+    /// Network interface to serve on (default: auto-select a private LAN interface).
+    #[arg(long, value_name = "NAME")]
+    pub iface: Option<String>,
+    /// Receiver port. Fails if busy; omit to auto-select starting at 47800.
+    #[arg(long, value_name = "PORT")]
+    pub port: Option<u16>,
+    /// Admin dashboard port (loopback only). Omit to auto-select starting at 47801.
+    #[arg(long, value_name = "PORT")]
+    pub admin_port: Option<u16>,
+    /// Bind to this exact address instead of auto-selecting an interface.
+    #[arg(long, value_name = "IP")]
+    pub bind: Option<IpAddr>,
+}
+
+/// Arguments of `share`.
+#[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)] // independent CLI flags
+pub struct ShareArgs {
+    /// Files and folders to share.
+    #[arg(required = true, num_args = 1.., value_name = "PATHS")]
+    pub paths: Vec<PathBuf>,
+
+    /// Show the native window (Tauri).
+    #[arg(long, conflicts_with = "browser")]
+    pub ui: bool,
+    /// Open the local browser dashboard.
+    #[arg(long, conflicts_with = "ui")]
+    pub browser: bool,
+
+    /// Serve over HTTPS with a self-signed certificate.
+    #[arg(long)]
+    pub tls: bool,
+    /// Require a password (prompted, never echoed).
+    #[arg(long)]
+    pub password: bool,
+    /// Stop sharing after this long, e.g. 30m, 2h, 1d.
+    #[arg(long, value_name = "DURATION")]
+    pub expire: Option<String>,
+    /// Stop sharing after this many completed downloads.
+    #[arg(long, value_name = "N")]
+    pub max_downloads: Option<u32>,
+    /// Pre-compute SHA-256 for every file.
+    #[arg(long)]
+    pub hash: bool,
+
+    /// Network options.
+    #[command(flatten)]
+    pub net: NetArgs,
+}
+
+/// Arguments of `get`.
+#[derive(Debug, Args)]
+pub struct GetArgs {
+    /// Share URL (including the `#k=…` fragment).
+    pub url: String,
+    /// Output directory.
+    #[arg(short, long, value_name = "DIR", default_value = ".")]
+    pub output: PathBuf,
+    /// Concurrent connections.
+    #[arg(long, value_name = "N", default_value_t = 8)]
+    pub parallel: u16,
+    /// Parallel segments per large file.
+    #[arg(long, value_name = "N", default_value_t = 4)]
+    pub segments: u16,
+    /// Accept any TLS certificate (dangerous).
+    #[arg(long)]
+    pub insecure_accept_any_cert: bool,
+}
+
+/// `cert` actions.
+#[derive(Debug, Subcommand)]
+pub enum CertAction {
+    /// Print the device certificate fingerprints.
+    Show,
+    /// Generate a new device key and certificate.
+    Rotate,
+}
+
+/// `config` actions.
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Print a configuration value.
+    Get {
+        /// Key to read.
+        key: String,
+    },
+    /// Set a configuration value.
+    Set {
+        /// Key to write.
+        key: String,
+        /// New value.
+        value: String,
+    },
+}
