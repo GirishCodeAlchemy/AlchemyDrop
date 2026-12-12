@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["fuzz"]
 members = ["crates/core", "crates/server", "crates/client", "crates/gui", "crates/cli", "xtask"]
 default-members = ["crates/cli"]
 
@@ -17,12 +18,28 @@ alchemydrop-client = { path = "crates/client" }
 alchemydrop-gui = { path = "crates/gui" }
 
 anyhow = "1"
+argon2 = "0.6"
+base64 = "0.23"
+bytes = "1"
+gethostname = "1"
+getrandom = "0.4"
+governor = "0.10"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-graceful", "service"] }
+libc = "0.2"
+qrcode = "0.15"
+rpassword = "7"
+sha2 = "0.11"
+subtle = "2"
+tokio-stream = "0.1"
+tower = { version = "0.5", features = ["util"] }
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 if-addrs = "0.16"
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_urlencoded = "0.7"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
 tokio-util = "0.7"

@@ -5,13 +5,21 @@
 //! * The admin listener **only** binds loopback; [`bind_admin`] refuses
 //!   anything else.
 
-use axum::Router;
+use axum::{extract::ConnectInfo, Router};
+use hyper::{body::Incoming, server::conn::http1, Request};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
+    service::TowerToHyperService,
+};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    time::Duration,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
 
 /// Default LAN port.
 pub const DEFAULT_LAN_PORT: u16 = 47800;
@@ -125,19 +133,56 @@ pub async fn bind_admin(port: PortRequest) -> Result<TcpListener, ListenError> {
     bind_admin_at(IpAddr::V4(Ipv4Addr::LOCALHOST), port).await
 }
 
+/// Longest time a client may take to send its request headers (slowloris defence).
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Serves `router` on `listener` until `shutdown` is cancelled.
 ///
+/// Uses hyper directly (rather than `axum::serve`) so connections get a
+/// header-read timeout. On shutdown, in-flight connections are asked to finish;
+/// callers should bound the wait (the CLI allows 5 s).
+///
 /// # Errors
-/// Propagates I/O errors from the accept loop.
+/// Never fails today; the `io::Result` keeps the signature stable for TLS (M6).
 pub async fn serve(
     listener: TcpListener,
     router: Router,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move { shutdown.cancelled().await })
-    .await
+    let graceful = GracefulShutdown::new();
+    loop {
+        let (stream, peer) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                Err(e) => {
+                    // e.g. EMFILE: back off briefly instead of spinning.
+                    tracing::warn!(error = %e, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            },
+            () = shutdown.cancelled() => break,
+        };
+        // Bulk transfers don't care, API latency does.
+        let _ = stream.set_nodelay(true);
+
+        let app = router.clone();
+        let service =
+            TowerToHyperService::new(tower::service_fn(move |mut req: Request<Incoming>| {
+                req.extensions_mut().insert(ConnectInfo(peer));
+                app.clone().oneshot(req)
+            }));
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_READ_TIMEOUT)
+            .serve_connection(TokioIo::new(stream), service);
+        let connection = graceful.watch(connection);
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::debug!(error = %e, "connection ended with an error");
+            }
+        });
+    }
+    graceful.shutdown().await;
+    Ok(())
 }

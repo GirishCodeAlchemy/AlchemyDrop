@@ -14,18 +14,27 @@ tls = ["alchemydrop-core/tls"]
 [dependencies]
 alchemydrop-core.workspace = true
 axum.workspace = true
+bytes.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
 mime_guess.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_urlencoded.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }
+tempfile = "3"
+tracing-subscriber.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

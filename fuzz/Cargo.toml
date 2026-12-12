@@ -1,0 +1,27 @@
+[package]
+name = "alchemydrop-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+alchemydrop-core = { path = "../crates/core" }
+
+[workspace]
+
+[[bin]]
+name = "fuzz_resolve"
+path = "fuzz_targets/fuzz_resolve.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_range"
+path = "fuzz_targets/fuzz_range.rs"
+test = false
+doc = false

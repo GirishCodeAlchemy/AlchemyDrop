@@ -7,7 +7,7 @@ Updated by the agent at the end of every phase. The newest entries go at the top
 | Phase | Title | Status | Branch | Completed | Notes |
 |---|---|---|---|---|---|
 | M0 | Skeleton & single-binary plumbing | ✅ done | `phase/m0-skeleton` | 2026-12-12 | see M0 notes below |
-| M1 | Share & browse (VFS, auth, Range) | ⬜ not started | | | |
+| M1 | Share & browse (VFS, auth, Range) | ✅ done | `phase/m1-share-and-browse` | 2026-12-12 | see M1 notes below |
 | M2 | Receiver explorer UI | ⬜ not started | | | |
 | M3 | Streaming ZIP & transfer performance | ⬜ not started | | | |
 | M4 | AdminService, terminal UI, browser dashboard | ⬜ not started | | | |
@@ -30,6 +30,13 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - 2026-12-12 · M0 · `tower-http` is not a dependency yet; request logging and security headers are one small axum middleware (`server::router::harden`). Add `tower-http` when M1 needs timeouts/limits.
 - 2026-12-12 · M0 · `--port 0` means "any free port" (explicit, so it never falls back). Used by tests.
 
+- 2026-12-12 · M1 · Custom file streamer (`core::transfer::stream_file`): dedicated async producer + `spawn_blocking` positional reads → bounded `mpsc` (4 × 1 MiB) → `Body::from_stream`. `ServeFile` rejected because it re-resolves the path (no pre-verified handle) and cannot be cancelled by share stop.
+- 2026-12-12 · M1 · `POST /session` returns **204** + `Set-Cookie` (as in the M1 prompt), not 200.
+- 2026-12-12 · M1 · Server uses a hand-rolled hyper accept loop (not `axum::serve`) for header-read timeout, graceful shutdown and the peer address; `tower-http` was not needed.
+- 2026-12-12 · M1 · Password is read twice from the terminal via `rpassword`, or one line from stdin when stdin is not a TTY (scripts/tests). No env-var or flag form, so it never lands in `ps` or the environment.
+- 2026-12-12 · M1 · QR code is printed only when stdout is a terminal.
+- 2026-12-12 · M1 · The 2 GiB memory smoke test lives in its own test binary (`crates/server/tests/memory.rs`) because RSS is process-wide and parallel tests in the same binary polluted it.
+
 ## Benchmarks (summary; details in docs/benchmarks.md)
 <!-- - YYYY-MM-DD · link · iperf3 MB/s · alchemydrop MB/s · % · RSS peak -->
 
@@ -40,6 +47,11 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - [ ] M0 · Manual: note whether macOS shows the "accept incoming connections" firewall prompt for the unsigned debug/release binary (not observed by the agent).
 - [ ] M0 · `.github/workflows/ci.yml` uses public GitHub Actions; mirror/allow-list them on GitHub Enterprise before enabling. CI is untested until the repo is pushed.
 - [ ] M0 · `cargo test` for the CLI skips the `--browser` dashboard test on macOS to avoid launching a browser; set `ALCHEMYDROP_TEST_OPEN_BROWSER=1` to run it.
+- [ ] M1 · Manual: from a second laptop download a 10 GB file, kill Wi-Fi mid-way, resume from Chrome's download manager, compare `shasum -a 256`.
+- [ ] M1 · Manual: iOS Safari browse + download; fill the real-browser rows of `docs/compat.md`.
+- [ ] M1 · Not measured: sender RSS with 4 concurrent large downloads (single-stream 2 GiB smoke test passes with < 32 MiB growth).
+- [ ] M1 · `fuzz/` targets compile (`cargo check --manifest-path fuzz/Cargo.toml`) but were not run: needs nightly + `cargo install cargo-fuzz`; run `cargo +nightly fuzz run fuzz_resolve -- -max_total_time=60` and `fuzz_range` locally.
+- [ ] M1 · `--max-downloads` is stored on the share but not enforced until M4.
 - [ ] M3 · ADR numbers: 0001 is taken; the ZIP-writer ADR in the M3 prompt should use the next free number.
 
 ## M0 notes
@@ -48,3 +60,10 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - Verified on this Mac (en0 `10.0.0.6`): `share .` prints `http://10.0.0.6:47800/s/demo`, `/healthz` returns 200 over the LAN address, Ctrl+C exits 0. `share . --ui` opened the window, stayed up, and Ctrl+C closed it with exit 0 in 0.4 s.
 - Tests: core 12 unit, server 1 + 7 integration, CLI 7 integration, web 4 (Vitest, includes the secure-context lint-rule test).
 - `cargo xtask ci` passes locally on macOS arm64 (fmt, web lint/typecheck/test/build, clippy `-D warnings`, tests, headless build with GUI-free dependency tree check, TS types in sync).
+
+## M1 notes
+- Streamer: custom (see decisions). Cancellation: stopping a share ends in-flight downloads in < 1 s (test). A client that stops reading frees its transfer slot after the stall timeout (60 s default, 300 ms in the test).
+- Streaming 2 GiB sparse file over loopback: ~3.5 s (~590 MB/s, debug build), sender RSS growth < 32 MiB (test asserts).
+- Tests: core 49 unit + 13 vfs (policy fixture, 70+ traversal payloads, TOCTOU swaps, pagination, sorting, 5k-entry dir); server 9 unit + 11 http + 14 api + 12 files + 1 logging (token/password/cookie never in TRACE logs) + 1 memory; CLI 2 unit + 11 integration; web 7 (Vitest).
+- Receiver bundle (minimal page): 69.8 KB gzipped (budget 300 KB).
+- Share URL: `http://<ip>:<port>/s/<id>#k=<token>`; token is 128-bit base64url (22 chars), stored only as SHA-256.

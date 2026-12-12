@@ -5,9 +5,11 @@
 //! serves requests on worker threads (required on macOS).
 
 mod cli;
+mod duration;
 mod error;
 mod share;
 
+use alchemydrop_core::redact::Redacted;
 use clap::Parser;
 use cli::{CertAction, Cli, Command, ConfigAction, LogFormat, NetArgs, ShareArgs};
 use error::CliError;
@@ -57,7 +59,7 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CliError> {
 fn run(command: Command) -> Result<(), CliError> {
     match command {
         Command::Share(args) => run_share(args),
-        Command::Ui(net) => run_mode(Vec::new(), net, Mode::Ui),
+        Command::Ui(net) => run_mode(Vec::new(), net, Mode::Ui, None, None),
         Command::Get(_) => Err(CliError::not_yet("`get`", "M6")),
         Command::Doctor => Err(CliError::not_yet("`doctor`", "M7")),
         Command::Cert { action } => Err(CliError::not_yet(
@@ -82,18 +84,22 @@ fn run_share(args: ShareArgs) -> Result<(), CliError> {
     if args.tls {
         return Err(CliError::not_yet("`--tls`", "M6"));
     }
-    if args.password {
-        return Err(CliError::not_yet("`--password`", "M1"));
-    }
-    if args.expire.is_some() {
-        return Err(CliError::not_yet("`--expire`", "M1"));
-    }
     if args.max_downloads.is_some() {
         return Err(CliError::not_yet("`--max-downloads`", "M4"));
     }
     if args.hash {
         return Err(CliError::not_yet("`--hash`", "M3"));
     }
+    let expires_in = args
+        .expire
+        .as_deref()
+        .map(|text| duration::parse(text).map_err(|m| CliError::Usage(format!("--expire: {m}"))))
+        .transpose()?;
+    let password = if args.password {
+        Some(Redacted::new(prompt_password()?))
+    } else {
+        None
+    };
     let mode = if args.ui {
         Mode::Ui
     } else if args.browser {
@@ -101,16 +107,51 @@ fn run_share(args: ShareArgs) -> Result<(), CliError> {
     } else {
         Mode::Terminal
     };
-    run_mode(args.paths, args.net, mode)
+    run_mode(args.paths, args.net, mode, password, expires_in)
 }
 
-fn run_mode(paths: Vec<std::path::PathBuf>, net: NetArgs, mode: Mode) -> Result<(), CliError> {
+/// Reads the share password: prompted twice on a terminal (never echoed), or
+/// one line from stdin when piped (for scripts).
+fn prompt_password() -> Result<String, CliError> {
+    use std::io::{BufRead, IsTerminal};
+    let password = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("Password for this share: ")
+            .map_err(|e| CliError::Runtime(anyhow::anyhow!("could not read the password: {e}")))?;
+        let again = rpassword::prompt_password("Repeat password: ")
+            .map_err(|e| CliError::Runtime(anyhow::anyhow!("could not read the password: {e}")))?;
+        if first != again {
+            return Err(CliError::Usage("the passwords do not match".into()));
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| CliError::Runtime(anyhow::anyhow!("could not read the password: {e}")))?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    if password.is_empty() {
+        return Err(CliError::Usage("the password must not be empty".into()));
+    }
+    Ok(password)
+}
+
+fn run_mode(
+    paths: Vec<std::path::PathBuf>,
+    net: NetArgs,
+    mode: Mode,
+    password: Option<Redacted<String>>,
+    expires_in: Option<std::time::Duration>,
+) -> Result<(), CliError> {
     let runtime = build_runtime()?;
     let shutdown = CancellationToken::new();
     let params = StartParams {
         paths,
         net,
         with_admin: mode == Mode::Browser,
+        password,
+        expires_in,
     };
 
     match mode {

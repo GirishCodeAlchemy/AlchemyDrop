@@ -45,8 +45,6 @@ fn unimplemented_commands_exit_2_with_milestone() {
         (vec!["cert", "show"], "planned in M6"),
         (vec!["config", "get", "port"], "planned in M7"),
         (vec!["share", ".", "--tls"], "planned in M6"),
-        (vec!["share", ".", "--password"], "planned in M1"),
-        (vec!["share", ".", "--expire", "2h"], "planned in M1"),
         (vec!["share", ".", "--max-downloads", "3"], "planned in M4"),
         (vec!["share", ".", "--hash"], "planned in M3"),
     ] {
@@ -167,24 +165,176 @@ fn http_get(authority: &str, path: &str) -> (u16, String) {
     (status, raw)
 }
 
+fn split_url(url: &str) -> (&str, &str, &str) {
+    // http://AUTHORITY/s/ID#k=TOKEN
+    let rest = url.strip_prefix("http://").unwrap();
+    let (authority, path) = rest.split_once('/').unwrap();
+    let (path, frag) = path.split_once("#k=").unwrap();
+    (authority, path, frag)
+}
+
+fn http_post_json(authority: &str, path: &str, body: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(authority).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(
+        s,
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    let status = raw.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, raw)
+}
+
 #[test]
-fn share_serves_healthz_on_the_printed_url() {
+fn share_serves_healthz_and_a_real_share_on_the_printed_url() {
     let sharing = spawn_share(&[]);
     let url = field(&sharing.lines, "URL:");
-    let authority = url
-        .strip_prefix("http://")
-        .unwrap()
-        .split('/')
-        .next()
-        .unwrap();
+    let (authority, path, token) = split_url(url);
+    assert!(path.starts_with("s/"), "{path}");
+    assert_eq!(token.len(), 22, "128-bit base64url token: {token}");
     let (status, body) = http_get(authority, "/healthz");
     assert_eq!(status, 200);
     assert!(body.contains("\"status\":\"ok\""));
-    let (status, page) = http_get(authority, "/s/demo");
+    let (status, page) = http_get(authority, &format!("/{path}"));
     assert_eq!(status, 200);
     assert!(page
         .to_ascii_lowercase()
         .contains("content-security-policy"));
+    // the token opens a session; the share id alone does not
+    let id = path.strip_prefix("s/").unwrap();
+    let (status, raw) = http_post_json(
+        authority,
+        &format!("/api/s/{id}/session"),
+        &format!("{{\"token\":\"{token}\"}}"),
+    );
+    assert_eq!(status, 204, "{raw}");
+    assert!(raw.to_ascii_lowercase().contains("set-cookie: ad_sid_"));
+    let (status, _) = http_post_json(
+        authority,
+        &format!("/api/s/{id}/session"),
+        "{\"token\":\"nope\"}",
+    );
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn expire_flag_stops_the_share() {
+    let sharing = spawn_share(&["--expire", "2s"]);
+    assert!(field(&sharing.lines, "Expires:").contains("2s"));
+    let (authority, path, token) = split_url(field(&sharing.lines, "URL:"));
+    let id = path.strip_prefix("s/").unwrap();
+    let body = format!("{{\"token\":\"{token}\"}}");
+    let (status, _) = http_post_json(authority, &format!("/api/s/{id}/session"), &body);
+    assert_eq!(status, 204);
+    std::thread::sleep(Duration::from_millis(2500));
+    let (status, _) = http_post_json(authority, &format!("/api/s/{id}/session"), &body);
+    assert_eq!(status, 404, "expired share must look like an unknown share");
+}
+
+#[test]
+fn bad_expire_exits_2() {
+    for bad in ["soon", "0m", "1.5h"] {
+        let assert = bin()
+            .args([
+                "share",
+                ".",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--expire",
+                bad,
+            ])
+            .assert()
+            .code(2);
+        let err = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+        assert!(err.contains("--expire"), "{err}");
+    }
+}
+
+#[test]
+fn password_is_read_from_piped_stdin_and_required_by_the_share() {
+    let exe = assert_cmd::cargo::cargo_bin("alchemydrop");
+    let mut child = StdCommand::new(exe)
+        .args([
+            "share",
+            ".",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--password",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"correct horse\n")
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0, "{lines:?}");
+        let done = line.contains("Press Ctrl+C");
+        lines.push(line.trim_end().to_string());
+        if done {
+            break;
+        }
+    }
+    assert!(field(&lines, "Password:").contains("required"));
+    let (authority, path, token) = split_url(field(&lines, "URL:"));
+    let id = path.strip_prefix("s/").unwrap();
+    let url = format!("/api/s/{id}/session");
+    let (status, raw) = http_post_json(authority, &url, &format!("{{\"token\":\"{token}\"}}"));
+    assert_eq!(status, 401);
+    assert!(raw.contains("password_required"), "{raw}");
+    let (status, _) = http_post_json(
+        authority,
+        &url,
+        &format!("{{\"token\":\"{token}\",\"password\":\"wrong\"}}"),
+    );
+    assert_eq!(status, 401);
+    let (status, _) = http_post_json(
+        authority,
+        &url,
+        &format!("{{\"token\":\"{token}\",\"password\":\"correct horse\"}}"),
+    );
+    assert_eq!(status, 204);
+    // the banner must not echo the password
+    assert!(!lines.iter().any(|l| l.contains("correct horse")));
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn sharing_a_hidden_path_is_refused() {
+    let dir = std::env::temp_dir().join(format!("ad-cli-hidden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hidden = dir.join(".secret");
+    std::fs::write(&hidden, b"x").unwrap();
+    let assert = bin()
+        .args([
+            "share",
+            hidden.to_str().unwrap(),
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+        ])
+        .assert()
+        .code(1);
+    let err = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+    assert!(err.contains("hidden"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

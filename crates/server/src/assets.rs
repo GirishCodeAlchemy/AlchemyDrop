@@ -2,8 +2,8 @@
 
 use axum::{
     body::Body,
-    http::{header, HeaderValue, StatusCode},
-    response::Response,
+    http::{header, HeaderValue},
+    response::{IntoResponse, Response},
 };
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
@@ -21,7 +21,7 @@ pub struct AdminAssets;
 /// Serves `path` from the embedded bundle `A`, or a JSON 404.
 pub fn respond<A: RustEmbed>(path: &str) -> Response {
     let Some(file) = A::get(path) else {
-        return not_found();
+        return crate::api::ApiError::NotFound.into_response();
     };
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     let content_type = if mime.type_() == mime_guess::mime::TEXT
@@ -47,18 +47,5 @@ pub fn respond<A: RustEmbed>(path: &str) -> Response {
         headers.insert(header::CONTENT_TYPE, v);
     }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    res
-}
-
-/// Uniform 404 body (AGENTS.md §7: no existence oracle).
-pub fn not_found() -> Response {
-    let mut res = Response::new(Body::from(
-        r#"{"error":{"code":"not_found","message":"not found"}}"#,
-    ));
-    *res.status_mut() = StatusCode::NOT_FOUND;
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
     res
 }

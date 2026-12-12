@@ -1,31 +1,44 @@
 //! Axum routers and the shared hardening middleware.
 
 use crate::{
+    api::ApiError,
     assets::{self, AdminAssets, ReceiverAssets},
     dto::HealthResponse,
+    guards, receiver,
 };
+use alchemydrop_core::context::ReceiverContext;
 use axum::{
     extract::{Path, Request},
     http::{header, HeaderName, HeaderValue},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
                    style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
 
 /// Router for the LAN-facing receiver listener.
-pub fn receiver_router() -> Router {
+pub fn receiver_router(ctx: Arc<ReceiverContext>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/s/{share_id}", get(receiver_index))
         .route("/s/{share_id}/{*rest}", get(receiver_index))
         .route("/assets/{*path}", get(receiver_asset))
-        .fallback(|| async { assets::not_found() })
+        .route("/api/s/{id}/session", post(receiver::session))
+        .route("/api/s/{id}/info", get(receiver::info))
+        .route("/api/s/{id}/list", get(receiver::list))
+        .route("/api/s/{id}/stat", get(receiver::stat))
+        .route("/api/s/{id}/file", get(receiver::file).head(receiver::file))
+        .fallback(|| async { ApiError::NotFound })
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&ctx),
+            guards::guard,
+        ))
         .layer(middleware::from_fn(harden))
+        .with_state(ctx)
 }
 
 /// Router for the loopback-only admin listener.
@@ -35,7 +48,7 @@ pub fn admin_router() -> Router {
         .route("/admin", get(admin_index))
         .route("/admin/", get(admin_index))
         .route("/admin/assets/{*path}", get(admin_asset))
-        .fallback(|| async { assets::not_found() })
+        .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn(harden))
 }
 
@@ -79,6 +92,9 @@ async fn harden(req: Request, next: Next) -> Response {
     );
     headers.remove(header::STRICT_TRANSPORT_SECURITY);
     headers.remove(HeaderName::from_static("x-powered-by"));
+    if path.starts_with("/api/") && !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     let is_html = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

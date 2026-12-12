@@ -23,6 +23,8 @@ alchemydrop-client.workspace = true
 alchemydrop-gui = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
+qrcode.workspace = true
+rpassword.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
