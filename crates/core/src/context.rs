@@ -28,6 +28,8 @@ pub struct ReceiverConfig {
     pub max_transfers: usize,
     /// Streaming tuning.
     pub stream: StreamConfig,
+    /// Login attempts per minute per client IP.
+    pub login_per_minute: u32,
 }
 
 /// Everything the receiver API needs, shared behind an `Arc`.
@@ -58,7 +60,7 @@ impl ReceiverContext {
         Arc::new(Self {
             registry: ShareRegistry::new(),
             sessions: Sessions::new(),
-            login_limiter: LoginLimiter::new(),
+            login_limiter: LoginLimiter::with_per_minute(cfg.login_per_minute),
             transfers: Arc::new(Semaphore::new(cfg.max_transfers.max(1))),
             host_name: cfg.host_name,
             tls: cfg.tls,

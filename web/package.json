@@ -10,23 +10,30 @@
     "dev": "vite --mode receiver",
     "dev:admin": "vite --mode admin",
     "dev:desktop": "vite --mode desktop",
-    "build": "npm run build:receiver && npm run build:admin && npm run build:desktop",
+    "build": "npm run build:receiver && npm run build:admin && npm run build:desktop && node scripts/check-size.mjs",
     "build:receiver": "vite build --mode receiver",
     "build:admin": "vite build --mode admin",
     "build:desktop": "vite build --mode desktop",
     "lint": "eslint . && prettier --check .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-virtual": "^3.14.34",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.0",
+    "@playwright/test": "^1.66.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

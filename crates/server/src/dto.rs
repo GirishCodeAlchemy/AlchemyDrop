@@ -97,6 +97,40 @@ pub struct ShareInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tls: Option<bool>,
+    /// Optional server capabilities (session required).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub features: Option<Features>,
+}
+
+/// Optional capabilities the UI feature-checks before showing controls.
+#[allow(clippy::struct_excessive_bools)] // independent capability flags, mirrored 1:1 in TS
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Features {
+    /// `GET /zip` is available (M3).
+    pub zip: bool,
+    /// Live transfer progress events are available (M3).
+    pub progress: bool,
+    /// `GET /search` is available.
+    pub search: bool,
+    /// `GET /preview` is available.
+    pub preview: bool,
+}
+
+/// Response of `GET /api/s/:id/search`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchResponse {
+    /// The query as received.
+    pub query: String,
+    /// Ranked matches (directory entries carry recursive size/file count when known).
+    pub results: Vec<EntryDto>,
+    /// More matches exist, or the live-walk time budget ran out.
+    pub truncated: bool,
+    /// State of the background index.
+    #[ts(type = "\"building\" | \"ready\" | \"partial\"")]
+    pub index_state: String,
 }
 
 /// One file or directory.
@@ -109,7 +143,7 @@ pub struct EntryDto {
     pub vpath: String,
     /// File or directory.
     pub kind: EntryKindDto,
-    /// Size in bytes (files).
+    /// Size in bytes (files; directories: recursive total once indexed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub size: Option<u64>,
@@ -121,7 +155,7 @@ pub struct EntryDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mime: Option<String>,
-    /// Number of children (directories, when known).
+    /// Number of files below a directory, recursively (when the index is ready).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub child_count: Option<u32>,

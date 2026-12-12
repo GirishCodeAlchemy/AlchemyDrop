@@ -18,7 +18,7 @@ vpath: string,
  */
 kind: EntryKindDto, 
 /**
- * Size in bytes (files).
+ * Size in bytes (files; directories: recursive total once indexed).
  */
 size?: number, 
 /**
@@ -30,6 +30,6 @@ modified_ms?: number,
  */
 mime?: string, 
 /**
- * Number of children (directories, when known).
+ * Number of files below a directory, recursively (when the index is ready).
  */
 child_count?: number, };

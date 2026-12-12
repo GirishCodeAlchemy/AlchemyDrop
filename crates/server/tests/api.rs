@@ -242,10 +242,14 @@ async fn listing_hides_hidden_and_symlinked_entries() {
     assert_eq!(hello["mime"], "text/plain");
     assert_eq!(hello["vpath"], "share/hello.txt");
     assert_eq!(hello["kind"], "file");
-    assert!(
-        dir["entries"][0].get("size").is_none(),
-        "directories have no size yet"
-    );
+    // once the background index is ready, directories carry recursive totals
+    h.wait_index();
+    let dir = h
+        .get_authed(&cookie, &h.api("list?path=share"))
+        .await
+        .json();
+    assert!(dir["entries"][0]["size"].as_u64().unwrap() > 0);
+    assert_eq!(dir["entries"][0]["child_count"], 3, "docs has 3 files");
 }
 
 #[tokio::test]

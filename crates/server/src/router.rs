@@ -31,7 +31,12 @@ pub fn receiver_router(ctx: Arc<ReceiverContext>) -> Router {
         .route("/api/s/{id}/info", get(receiver::info))
         .route("/api/s/{id}/list", get(receiver::list))
         .route("/api/s/{id}/stat", get(receiver::stat))
+        .route("/api/s/{id}/search", get(receiver::search))
         .route("/api/s/{id}/file", get(receiver::file).head(receiver::file))
+        .route(
+            "/api/s/{id}/preview",
+            get(receiver::preview).head(receiver::preview),
+        )
         .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn_with_state(
             Arc::clone(&ctx),

@@ -2,7 +2,7 @@
 
 use crate::{
     api::ApiError,
-    dto::{EntryDto, ListResponse, RootInfo, SessionRequest, ShareInfo},
+    dto::{EntryDto, Features, ListResponse, RootInfo, SearchResponse, SessionRequest, ShareInfo},
 };
 use alchemydrop_core::{
     auth::{self, Session},
@@ -10,12 +10,16 @@ use alchemydrop_core::{
     share::Share,
     transfer::{self, RangeOutcome},
     util,
-    vfs::{self, EntryKind, PageRequest, SortKey, SortOrder, Target, VfsError},
+    vfs::{
+        self,
+        index::{live_search, IndexState, LIVE_BUDGET, MAX_QUERY_LEN},
+        EntryKind, PageRequest, SortKey, SortOrder, Target, VfsError,
+    },
 };
 use axum::{
     body::Body,
     extract::{ConnectInfo, FromRequestParts, Path, Request, State},
-    http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -154,6 +158,7 @@ pub async fn info(
         roots: None,
         expires_at: None,
         tls: None,
+        features: None,
     };
     if authorize(&ctx, &share_id, &headers, addr).is_ok() {
         info.share_id = Some(share.id.to_string());
@@ -169,6 +174,12 @@ pub async fn info(
         );
         info.expires_at = share.expires_at_ms;
         info.tls = Some(ctx.tls);
+        info.features = Some(Features {
+            zip: false,
+            progress: false,
+            search: true,
+            preview: true,
+        });
     }
     Ok(Json(info))
 }
@@ -225,13 +236,34 @@ pub async fn list(
     };
     let path = q.path;
     let shown = path.clone();
-    let page = blocking(move || vfs::list(&share, &path, &request)).await?;
+    let page = blocking(move || {
+        let mut page = vfs::list(&share, &path, &request)?;
+        if request.cursor.is_none() && !path.is_empty() {
+            // A changed directory mtime schedules an index refresh.
+            if let Ok(dir) = vfs::stat(&share, &path) {
+                share.index.note_dir_mtime(&path, dir.modified_ms);
+            }
+        }
+        fill_dir_stats(&share, &mut page.entries);
+        Ok(page)
+    })
+    .await?;
     Ok(Json(ListResponse {
         path: shown,
         entries: page.entries.into_iter().map(EntryDto::from).collect(),
         next_cursor: page.next_cursor,
         total: page.total,
     }))
+}
+
+/// Fills recursive size and file count of directories from the index.
+fn fill_dir_stats(share: &Share, entries: &mut [vfs::Entry]) {
+    for e in entries.iter_mut().filter(|e| e.kind == EntryKind::Dir) {
+        if let Some(stats) = share.index.dir_stats(&e.vpath) {
+            e.size = Some(stats.size);
+            e.child_count = Some(stats.files);
+        }
+    }
 }
 
 /// Query of `GET /api/s/:id/stat`.
@@ -250,8 +282,70 @@ pub async fn stat(
     ApiQuery(q): ApiQuery<StatQuery>,
 ) -> Result<Json<EntryDto>, ApiError> {
     let (share, _) = authorize(&ctx, &share_id, &headers, addr)?;
-    let entry = blocking(move || vfs::stat(&share, &q.path)).await?;
+    let entry = blocking(move || {
+        let mut entry = vfs::stat(&share, &q.path)?;
+        fill_dir_stats(&share, std::slice::from_mut(&mut entry));
+        Ok(entry)
+    })
+    .await?;
     Ok(Json(entry.into()))
+}
+
+/// Query of `GET /api/s/:id/search`.
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    q: String,
+    #[serde(default)]
+    path: String,
+    limit: Option<u16>,
+}
+
+/// Default and maximum number of search results.
+const DEFAULT_SEARCH_LIMIT: u16 = 200;
+const MAX_SEARCH_LIMIT: u16 = 500;
+
+/// `GET /api/s/:id/search`
+pub async fn search(
+    State(ctx): State<Arc<ReceiverContext>>,
+    Path(share_id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ApiQuery(q): ApiQuery<SearchQuery>,
+) -> Result<Json<SearchResponse>, ApiError> {
+    let (share, _) = authorize(&ctx, &share_id, &headers, addr)?;
+    let chars = q.q.chars().count();
+    if chars == 0 || chars > MAX_QUERY_LEN {
+        return Err(ApiError::BadRequest("q must be 1 to 128 characters"));
+    }
+    let limit = usize::from(
+        q.limit
+            .unwrap_or(DEFAULT_SEARCH_LIMIT)
+            .clamp(1, MAX_SEARCH_LIMIT),
+    );
+    let query = q.q.clone();
+    let scope = q.path;
+    let (output, state) = blocking(move || {
+        // The scope must be a real, shareable directory (or the root).
+        match vfs::resolve(&share, &scope)? {
+            Target::Root => {}
+            Target::Node(r) if r.kind == EntryKind::Dir => {}
+            Target::Node(_) => return Err(VfsError::NotFound),
+        }
+        let state = share.index.state();
+        let output = if state == IndexState::Ready {
+            share.index.search(&query, &scope, limit)
+        } else {
+            live_search(&share, &query, &scope, limit, LIVE_BUDGET)
+        };
+        Ok((output, state))
+    })
+    .await?;
+    Ok(Json(SearchResponse {
+        query: q.q,
+        results: output.results.into_iter().map(EntryDto::from).collect(),
+        truncated: output.truncated,
+        index_state: state.as_str().to_string(),
+    }))
 }
 
 /// Query of `GET /api/s/:id/file`.
@@ -272,8 +366,16 @@ fn set(headers: &mut HeaderMap, name: header::HeaderName, value: &str) {
     }
 }
 
+/// Which flavour of file response to build.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Plain download (`dl=1` adds `Content-Disposition: attachment`).
+    Download { attachment: bool },
+    /// Inline preview of an allow-listed type.
+    Preview,
+}
+
 /// `GET|HEAD /api/s/:id/file`
-#[allow(clippy::too_many_lines)]
 pub async fn file(
     State(ctx): State<Arc<ReceiverContext>>,
     Path(share_id): Path<String>,
@@ -282,9 +384,52 @@ pub async fn file(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<FileQuery>,
 ) -> Result<Response, ApiError> {
-    let (share, _) = authorize(&ctx, &share_id, &headers, addr)?;
+    let attachment = q.dl.as_deref().is_some_and(|v| v == "1" || v == "true");
+    serve_file(
+        &ctx,
+        &share_id,
+        addr,
+        &method,
+        &headers,
+        q.path,
+        Mode::Download { attachment },
+    )
+    .await
+}
+
+/// `GET|HEAD /api/s/:id/preview`
+pub async fn preview(
+    State(ctx): State<Arc<ReceiverContext>>,
+    Path(share_id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    method: Method,
+    headers: HeaderMap,
+    ApiQuery(q): ApiQuery<FileQuery>,
+) -> Result<Response, ApiError> {
+    serve_file(
+        &ctx,
+        &share_id,
+        addr,
+        &method,
+        &headers,
+        q.path,
+        Mode::Preview,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn serve_file(
+    ctx: &Arc<ReceiverContext>,
+    share_id: &str,
+    addr: SocketAddr,
+    method: &Method,
+    headers: &HeaderMap,
+    path: String,
+    mode: Mode,
+) -> Result<Response, ApiError> {
+    let (share, _) = authorize(ctx, share_id, headers, addr)?;
     let share_for_open = Arc::clone(&share);
-    let path = q.path;
     let (resolved, file, meta) = blocking(move || {
         let Target::Node(resolved) = vfs::resolve(&share_for_open, &path)? else {
             return Err(VfsError::NotFound);
@@ -301,13 +446,23 @@ pub async fn file(
         .next()
         .unwrap_or("download")
         .to_string();
+    let preview = match mode {
+        Mode::Preview => Some(transfer::preview_type(&name).ok_or(ApiError::PreviewUnsupported)?),
+        Mode::Download { .. } => None,
+    };
+    // Text previews show at most the first MiB, as one whole (non-range) response.
+    let text_window = preview
+        .as_ref()
+        .filter(|p| p.text)
+        .map(|_| meta.len.min(transfer::PREVIEW_TEXT_LIMIT));
+    let total_len = text_window.unwrap_or(meta.len);
     let etag = transfer::etag(meta.len, meta.mtime_ns, meta.id.ino);
     let last_modified = util::http_date(meta.modified);
 
     // Conditional GET → 304
     if transfer::not_modified(
-        header_str(&headers, header::IF_NONE_MATCH),
-        header_str(&headers, header::IF_MODIFIED_SINCE),
+        header_str(headers, header::IF_NONE_MATCH),
+        header_str(headers, header::IF_MODIFIED_SINCE),
         &etag,
         meta.modified,
     ) {
@@ -318,49 +473,70 @@ pub async fn file(
     }
 
     // Range handling (If-Range mismatch → full body)
-    let range_header = header_str(&headers, header::RANGE).filter(|_| {
-        transfer::if_range_allows(
-            header_str(&headers, header::IF_RANGE),
-            &etag,
-            &last_modified,
-        )
-    });
-    let outcome = transfer::parse_range(range_header, meta.len);
+    let range_header = header_str(headers, header::RANGE)
+        .filter(|_| text_window.is_none())
+        .filter(|_| {
+            transfer::if_range_allows(header_str(headers, header::IF_RANGE), &etag, &last_modified)
+        });
+    let outcome = transfer::parse_range(range_header, total_len);
     let (status, start, len) = match outcome {
-        RangeOutcome::Full => (StatusCode::OK, 0, meta.len),
+        RangeOutcome::Full => (StatusCode::OK, 0, total_len),
         RangeOutcome::Partial { start, end } => {
             (StatusCode::PARTIAL_CONTENT, start, end - start + 1)
         }
-        RangeOutcome::Unsatisfiable => return Err(ApiError::RangeNotSatisfiable(meta.len)),
+        RangeOutcome::Unsatisfiable => return Err(ApiError::RangeNotSatisfiable(total_len)),
     };
 
     let mut res = Response::new(Body::empty());
     *res.status_mut() = status;
     let h = res.headers_mut();
-    set(h, header::CONTENT_TYPE, &transfer::content_type_for(&name));
+    let content_type = preview.as_ref().map_or_else(
+        || transfer::content_type_for(&name),
+        |p| p.content_type.clone(),
+    );
+    set(h, header::CONTENT_TYPE, &content_type);
     set(h, header::CONTENT_LENGTH, &len.to_string());
-    set(h, header::ACCEPT_RANGES, "bytes");
+    set(
+        h,
+        header::ACCEPT_RANGES,
+        if text_window.is_some() {
+            "none"
+        } else {
+            "bytes"
+        },
+    );
     set(h, header::ETAG, &etag);
     set(h, header::LAST_MODIFIED, &last_modified);
     set(h, header::CACHE_CONTROL, "no-store");
     // Even if a browser were to render the file, it can run nothing.
-    set(
-        h,
-        header::CONTENT_SECURITY_POLICY,
-        "sandbox; default-src 'none'",
-    );
-    if q.dl.as_deref().is_some_and(|v| v == "1" || v == "true") {
-        set(
+    let csp = match &preview {
+        // Chrome's built-in PDF viewer does not run inside a `sandbox` frame.
+        Some(p) if p.pdf => "default-src 'none'; img-src 'self'; media-src 'self'",
+        Some(_) => "sandbox; default-src 'none'; img-src 'self'; media-src 'self'",
+        None => "sandbox; default-src 'none'",
+    };
+    set(h, header::CONTENT_SECURITY_POLICY, csp);
+    match mode {
+        Mode::Download { attachment: true } => set(
             h,
             header::CONTENT_DISPOSITION,
             &transfer::content_disposition(&name, true),
-        );
+        ),
+        Mode::Preview => set(
+            h,
+            header::CONTENT_DISPOSITION,
+            &transfer::content_disposition(&name, false),
+        ),
+        Mode::Download { attachment: false } => {}
+    }
+    if text_window.is_some_and(|w| w < meta.len) {
+        set(h, HeaderName::from_static("x-truncated"), "true");
     }
     if status == StatusCode::PARTIAL_CONTENT {
         set(
             h,
             header::CONTENT_RANGE,
-            &format!("bytes {start}-{}/{}", start + len - 1, meta.len),
+            &format!("bytes {start}-{}/{total_len}", start + len - 1),
         );
     }
 

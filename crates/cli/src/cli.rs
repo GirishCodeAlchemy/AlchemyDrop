@@ -75,6 +75,15 @@ pub struct NetArgs {
     /// Bind to this exact address instead of auto-selecting an interface.
     #[arg(long, value_name = "IP")]
     pub bind: Option<IpAddr>,
+    /// Login attempts per minute per client IP (test hook for automated browsers).
+    #[arg(
+        long,
+        hide = true,
+        env = "ALCHEMYDROP_LOGIN_RATE",
+        value_name = "N",
+        default_value_t = alchemydrop_core::auth::LOGIN_ATTEMPTS_PER_MINUTE
+    )]
+    pub login_rate: u32,
 }
 
 /// Arguments of `share`.

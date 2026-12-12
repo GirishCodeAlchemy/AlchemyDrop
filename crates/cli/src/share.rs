@@ -145,6 +145,7 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
             &context::host_name(),
             &local_ips(lan_addr.ip()),
         ),
+        login_per_minute: params.net.login_rate,
         max_transfers: context::DEFAULT_MAX_TRANSFERS,
         stream: StreamConfig::default(),
     });
@@ -157,6 +158,7 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
             password: params.password.clone(),
             expires_in: params.expires_in,
             max_downloads: None,
+            index_cap: None,
         };
         let registry_ctx = Arc::clone(&ctx);
         // Path checks, canonicalisation and password hashing are blocking work.

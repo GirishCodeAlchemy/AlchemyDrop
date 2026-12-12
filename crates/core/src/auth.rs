@@ -140,13 +140,19 @@ pub struct LoginLimiter {
 
 impl LoginLimiter {
     /// 5 attempts per minute per IP, burst 5.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_per_minute(LOGIN_ATTEMPTS_PER_MINUTE)
+    }
+
+    /// `per_minute` attempts per minute per IP (clamped to 1..=10 000), same burst.
     ///
     /// # Panics
-    /// Never: the quota constant is non-zero.
+    /// Never: the clamped quota is non-zero.
     #[must_use]
     #[allow(clippy::expect_used)]
-    pub fn new() -> Self {
-        let n = NonZeroU32::new(LOGIN_ATTEMPTS_PER_MINUTE).expect("non-zero quota");
+    pub fn with_per_minute(per_minute: u32) -> Self {
+        let n = NonZeroU32::new(per_minute.clamp(1, 10_000)).expect("non-zero quota");
         Self {
             inner: DefaultKeyedRateLimiter::keyed(Quota::per_minute(n).allow_burst(n)),
         }

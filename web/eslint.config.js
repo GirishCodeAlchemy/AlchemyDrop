@@ -42,7 +42,16 @@ const secureContextBans = {
 };
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'src/shared/api/generated'] },
+  {
+    ignores: [
+      'dist',
+      'node_modules',
+      'test-results',
+      'playwright-report',
+      'e2e/.auth',
+      'src/shared/api/generated',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -56,7 +65,7 @@ export default tseslint.config(
     rules: secureContextBans,
   },
   {
-    files: ['*.config.{js,ts}', 'scripts/**'],
+    files: ['*.config.{js,ts}', 'scripts/**', 'e2e/**'],
     languageOptions: { globals: { ...globals.node } },
   },
 );

@@ -169,6 +169,109 @@ pub fn content_type_for(name: &str) -> String {
     }
 }
 
+/// How a file may be previewed inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewType {
+    /// `Content-Type` to send.
+    pub content_type: String,
+    /// Text previews are cut to [`PREVIEW_TEXT_LIMIT`] bytes.
+    pub text: bool,
+    /// PDFs: Chrome refuses to render them inside a `sandbox` CSP frame.
+    pub pdf: bool,
+}
+
+/// Largest text preview.
+pub const PREVIEW_TEXT_LIMIT: u64 = 1024 * 1024;
+
+const TEXT_EXTENSIONS: &[&str] = &[
+    "txt",
+    "md",
+    "markdown",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "jsonl",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "env",
+    "properties",
+    "rs",
+    "py",
+    "ts",
+    "tsx",
+    "jsx",
+    "java",
+    "kt",
+    "go",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "cs",
+    "rb",
+    "php",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "ps1",
+    "bat",
+    "sql",
+    "css",
+    "scss",
+    "less",
+    "lua",
+    "swift",
+    "r",
+    "pl",
+    "gradle",
+    "makefile",
+    "dockerfile",
+    "tex",
+    "diff",
+    "patch",
+    "gitignore",
+    "lock",
+];
+
+/// Decides whether `name` may be previewed and with which content type.
+/// HTML, SVG, XML and JavaScript are never previewable.
+#[must_use]
+pub fn preview_type(name: &str) -> Option<PreviewType> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let (ct, text, pdf) = match ext.as_str() {
+        "png" => ("image/png", false, false),
+        "jpg" | "jpeg" => ("image/jpeg", false, false),
+        "gif" => ("image/gif", false, false),
+        "webp" => ("image/webp", false, false),
+        "avif" => ("image/avif", false, false),
+        "bmp" => ("image/bmp", false, false),
+        "mp4" | "m4v" => ("video/mp4", false, false),
+        "webm" => ("video/webm", false, false),
+        "mov" => ("video/quicktime", false, false),
+        "mp3" => ("audio/mpeg", false, false),
+        "m4a" => ("audio/mp4", false, false),
+        "ogg" | "oga" | "opus" => ("audio/ogg", false, false),
+        "wav" => ("audio/wav", false, false),
+        "flac" => ("audio/flac", false, false),
+        "weba" => ("audio/webm", false, false),
+        "pdf" => ("application/pdf", false, true),
+        e if TEXT_EXTENSIONS.contains(&e) => ("text/plain; charset=utf-8", true, false),
+        _ => return None,
+    };
+    Some(PreviewType {
+        content_type: ct.to_string(),
+        text,
+        pdf,
+    })
+}
+
 /// RFC 6266 / RFC 5987 `Content-Disposition` with an ASCII fallback.
 #[must_use]
 pub fn content_disposition(filename: &str, attachment: bool) -> String {
@@ -289,6 +392,27 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use tokio_stream::StreamExt;
+
+    #[test]
+    fn preview_allow_list() {
+        for (name, ct) in [
+            ("a.PNG", "image/png"),
+            ("a.jpeg", "image/jpeg"),
+            ("clip.mov", "video/quicktime"),
+            ("s.flac", "audio/flac"),
+            ("d.pdf", "application/pdf"),
+            ("main.rs", "text/plain; charset=utf-8"),
+            ("notes.TXT", "text/plain; charset=utf-8"),
+        ] {
+            assert_eq!(preview_type(name).unwrap().content_type, ct, "{name}");
+        }
+        for name in [
+            "x.html", "x.htm", "x.xhtml", "x.svg", "x.xml", "x.js", "x.mjs", "x.exe", "x.zip",
+            "noext", ".png.bak", "x.svgz",
+        ] {
+            assert!(preview_type(name).is_none(), "{name}");
+        }
+    }
 
     #[test]
     fn range_forms() {

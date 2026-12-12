@@ -9,7 +9,11 @@ use crate::{
     platform::FileId,
     redact::Redacted,
     util,
-    vfs::{self, EntryKind},
+    vfs::{
+        self,
+        index::{SearchIndex, DEFAULT_INDEX_CAP},
+        EntryKind,
+    },
 };
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use sha2::{Digest, Sha256};
@@ -81,6 +85,8 @@ pub struct ShareOptions {
     pub expires_in: Option<Duration>,
     /// Stop after this many completed downloads (enforced in M4).
     pub max_downloads: Option<u32>,
+    /// Maximum number of indexed entries (default 1,000,000).
+    pub index_cap: Option<usize>,
 }
 
 /// Why a share could not be created.
@@ -133,6 +139,10 @@ pub struct Share {
     pub created_at: SystemTime,
     /// Cancelled when the share is stopped or removed: in-flight streams abort.
     pub cancel: CancellationToken,
+    /// Background search index and folder aggregates.
+    pub index: Arc<SearchIndex>,
+    /// Sorted directory snapshots for fast paging.
+    pub(crate) list_cache: vfs::ListCache,
 }
 
 fn hash_token(token: &str) -> [u8; 32] {
@@ -288,6 +298,12 @@ impl ShareRegistry {
 
         let token = util::random_token_128();
         let now = Instant::now();
+        let cancel = CancellationToken::new();
+        let index = SearchIndex::new(
+            roots.clone(),
+            opts.index_cap.unwrap_or(DEFAULT_INDEX_CAP),
+            cancel.clone(),
+        );
         let share = Arc::new(Share {
             id: ShareId::generate(),
             token_hash: hash_token(&token),
@@ -299,8 +315,11 @@ impl ShareRegistry {
                 .map(|d| util::unix_ms(SystemTime::now() + d)),
             max_downloads: opts.max_downloads,
             created_at: SystemTime::now(),
-            cancel: CancellationToken::new(),
+            cancel,
+            index: Arc::clone(&index),
+            list_cache: vfs::ListCache::default(),
         });
+        index.start();
         self.shares
             .write()
             .expect("share registry lock poisoned")

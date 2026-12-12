@@ -32,6 +32,8 @@ pub enum ApiError {
     Busy,
     /// 416 `range_not_satisfiable` with `Content-Range: bytes */len`.
     RangeNotSatisfiable(u64),
+    /// 415 `preview_unsupported`.
+    PreviewUnsupported,
     /// 403 `forbidden` (peer not on a private network).
     Forbidden,
     /// 421 `misdirected_request` (unexpected `Host`).
@@ -75,6 +77,11 @@ impl ApiError {
                 StatusCode::RANGE_NOT_SATISFIABLE,
                 "range_not_satisfiable",
                 "requested range not satisfiable",
+            ),
+            Self::PreviewUnsupported => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "preview_unsupported",
+                "this file type cannot be previewed",
             ),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "forbidden"),
             Self::Misdirected => (

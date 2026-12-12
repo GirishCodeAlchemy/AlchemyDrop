@@ -8,7 +8,7 @@ Updated by the agent at the end of every phase. The newest entries go at the top
 |---|---|---|---|---|---|
 | M0 | Skeleton & single-binary plumbing | ✅ done | `phase/m0-skeleton` | 2026-12-12 | see M0 notes below |
 | M1 | Share & browse (VFS, auth, Range) | ✅ done | `phase/m1-share-and-browse` | 2026-12-12 | see M1 notes below |
-| M2 | Receiver explorer UI | ⬜ not started | | | |
+| M2 | Receiver explorer UI | ✅ done | `phase/m2-explorer-ui` | 2026-12-12 | see M2 notes below |
 | M3 | Streaming ZIP & transfer performance | ⬜ not started | | | |
 | M4 | AdminService, terminal UI, browser dashboard | ⬜ not started | | | |
 | M5 | Native window (`--ui`, Tauri) | ⬜ not started | | | |
@@ -36,6 +36,14 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - 2026-12-12 · M1 · Password is read twice from the terminal via `rpassword`, or one line from stdin when stdin is not a TTY (scripts/tests). No env-var or flag form, so it never lands in `ps` or the environment.
 - 2026-12-12 · M1 · QR code is printed only when stdout is a terminal.
 - 2026-12-12 · M1 · The 2 GiB memory smoke test lives in its own test binary (`crates/server/tests/memory.rs`) because RSS is process-wide and parallel tests in the same binary polluted it.
+- 2026-12-12 · M2 · Search index refresh is a rate-limited (≥30 s) full rebuild triggered when a listed directory's mtime changed, not a per-directory incremental update. Simpler and bounded; listings themselves are always live.
+- 2026-12-12 · M2 · A directory's `child_count`/`size` in listings are the recursive file count and byte total from the index (shown as "N files · size"); `null` until the index is ready.
+- 2026-12-12 · M2 · PDF preview uses a CSP without `sandbox` (browsers' PDF viewers break inside a sandboxed frame); all other previews keep `sandbox`. HTML/SVG/XML/JS → 415.
+- 2026-12-12 · M2 · Space toggles selection (ARIA grid convention); Enter / `P` / the eye button open preview. Deviates from "Space opens preview" for a11y.
+- 2026-12-12 · M2 · Added a listing snapshot cache in core (4 slots, 30 s TTL) so paging a 50k-entry dir does not re-scan/sort per page.
+- 2026-12-12 · M2 · Hidden `--login-rate` / `ALCHEMYDROP_LOGIN_RATE` test hook raises the login limiter (default stays 5/min/IP) so Playwright can log in repeatedly.
+- 2026-12-12 · M2 · Dev profile compiles core/server at opt-level 2/1 so debug-build E2E perf is representative.
+- 2026-12-12 · M2 · Playwright (`npm --prefix web run test:e2e`) is not part of `cargo xtask ci` (needs browsers + a debug binary); run it manually before releases.
 
 ## Benchmarks (summary; details in docs/benchmarks.md)
 <!-- - YYYY-MM-DD · link · iperf3 MB/s · alchemydrop MB/s · % · RSS peak -->
@@ -52,6 +60,11 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - [ ] M1 · Not measured: sender RSS with 4 concurrent large downloads (single-stream 2 GiB smoke test passes with < 32 MiB growth).
 - [ ] M1 · `fuzz/` targets compile (`cargo check --manifest-path fuzz/Cargo.toml`) but were not run: needs nightly + `cargo install cargo-fuzz`; run `cargo +nightly fuzz run fuzz_resolve -- -max_total_time=60` and `fuzz_range` locally.
 - [ ] M1 · `--max-downloads` is stored on the share but not enforced until M4.
+- [ ] M2 · Manual: iOS Safari run of the explorer (touch, drawer, preview, download); update `docs/compat.md`.
+- [ ] M2 · Manual: Chrome Performance trace screenshot of scrolling the 50k-entry folder (automated check: first rows ≈0.9 s in a debug build, no long tasks).
+- [ ] M2 · Manual: 10 GB transfer from a second laptop.
+- [ ] M2 · ZIP/"Download selection" is disabled until M3 sets `features.zip`; progress SSE panel wiring and the SHA-256 row land in M3.
+- [ ] M2 · Fuzz targets still not run; 4-concurrent-download RSS still not measured.
 - [ ] M3 · ADR numbers: 0001 is taken; the ZIP-writer ADR in the M3 prompt should use the next free number.
 
 ## M0 notes
@@ -67,3 +80,10 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - Tests: core 49 unit + 13 vfs (policy fixture, 70+ traversal payloads, TOCTOU swaps, pagination, sorting, 5k-entry dir); server 9 unit + 11 http + 14 api + 12 files + 1 logging (token/password/cookie never in TRACE logs) + 1 memory; CLI 2 unit + 11 integration; web 7 (Vitest).
 - Receiver bundle (minimal page): 69.8 KB gzipped (budget 300 KB).
 - Share URL: `http://<ip>:<port>/s/<id>#k=<token>`; token is 128-bit base64url (22 chars), stored only as SHA-256.
+
+## M2 notes
+- Backend: compact search index (parent idx + contiguous name-sorted children, ≤56 B/node + name; 1M cap → partial → bounded live walk), `GET /search`, `GET /preview` (allow-list image/video/audio/pdf/text; text first 1 MiB with `X-Truncated`), `features` in `/info`, dir stats.
+- Web: virtualized ARIA-grid explorer (table/compact/card via container queries), pure selection model (folder covers descendants), search (this folder/everywhere), preview drawer, History-API router, keyboard navigation, `prefers-reduced-motion`.
+- Receiver bundle: 105.2 KB gzipped (budget 300 KB, enforced by `web/scripts/check-size.mjs`).
+- Tests: core 52 unit + 7 index + 13 vfs; server 11 unit + 14 api + 10 explorer + 12 files + 11 http + 1 logging + 1 memory; CLI 2 unit + 11 integration; Vitest 49; Playwright 53 (chromium, webkit, iPhone 14) incl. axe and 50k-entry perf.
+- Screenshots: `docs/screenshots/m2-{desktop,mobile,preview}.png`.

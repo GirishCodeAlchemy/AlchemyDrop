@@ -2,7 +2,7 @@
 
 Legend: ✅ verified · 🤖 verified by automated test against the server only (no real browser) · ⬜ not yet tested (manual follow-up) · ❌ broken
 
-The server side of every column below (cookie flags, Range/206/416, If-Range, HEAD, 304) is covered by `crates/server/tests/{api,files}.rs`. The columns that need a real browser are **manual** and have not been run by the agent.
+The server side of every column below (cookie flags, Range/206/416, If-Range, HEAD, 304) is covered by `crates/server/tests/{api,files}.rs`. The M2 explorer is additionally covered by Playwright (Chromium, WebKit, iPhone 14 emulation) + axe accessibility checks. The columns that need a real browser are **manual** and have not been run by the agent.
 
 | Browser / OS | Opens URL | Session OK | Browse | Download | Resume after drop | Video seek (Range) | Notes |
 |---|---|---|---|---|---|---|---|
@@ -12,6 +12,9 @@ The server side of every column below (cookie flags, Range/206/416, If-Range, HE
 | Edge (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | iOS Safari | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | Large downloads need the Files-app download manager; no resume expected |
 | Android Chrome | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
+| Automated: Playwright Chromium (desktop) | ✅ | ✅ | ✅ | ✅ | ⬜ | ✅ (audio WAV seek) | `web/e2e/*.spec.ts` via `npm --prefix web run test:e2e` |
+| Automated: Playwright WebKit (desktop) | ✅ | ✅ | ✅ | ✅ | ⬜ | ✅ | same suite; stands in for Safari engine, not for Safari itself |
+| Automated: Playwright iPhone 14 emulation (WebKit) | ✅ | ✅ | ✅ | ⬜ | ⬜ | ⬜ | `mobile.spec.ts`: no horizontal scroll, 44 px targets, drawer, card layout. **Emulation only — a real iOS Safari run is still pending** |
 | Server protocol behaviour | 🤖 | 🤖 | 🤖 | 🤖 | 🤖 (Range/If-Range) | 🤖 (Range) | |
 
 ## Things to check while filling this in

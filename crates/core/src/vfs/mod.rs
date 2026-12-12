@@ -11,7 +11,11 @@
 //! Every failure that could reveal *why* something is unreachable collapses
 //! to [`VfsError::NotFound`].
 
+pub mod index;
+mod listcache;
 mod sort;
+
+pub(crate) use listcache::{ListCache, ListKey};
 
 use crate::{
     platform::{self, FileId},
@@ -24,6 +28,7 @@ use std::{
     fs::{File, Metadata},
     io,
     path::PathBuf,
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -415,7 +420,7 @@ fn decode_cursor(cursor: &str) -> Result<(usize, u64), VfsError> {
 /// [`VfsError::NotFound`] if `raw` is not a shareable directory;
 /// [`VfsError::BadCursor`] / [`VfsError::StaleCursor`] for bad pagination state.
 pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsError> {
-    let (mut entries, dir_stamp) = match resolve(share, raw)? {
+    let (sorted, dir_stamp): (Arc<Vec<Entry>>, u128) = match resolve(share, raw)? {
         Target::Root => {
             let mut v = Vec::with_capacity(share.roots.len());
             for root in &share.roots {
@@ -425,25 +430,12 @@ pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsErro
                     }
                 }
             }
-            (v, 0u128)
+            v.sort_by(|a, b| compare(a, b, req));
+            (Arc::new(v), 0u128)
         }
         Target::Node(r) => {
             if r.kind != EntryKind::Dir {
                 return Err(VfsError::NotFound);
-            }
-            let mut v = Vec::new();
-            for item in std::fs::read_dir(&r.path).map_err(VfsError::from_io)? {
-                let Ok(item) = item else { continue };
-                let file_name = item.file_name();
-                // `DirEntry::metadata` does not follow symlinks.
-                let Ok(meta) = item.metadata() else { continue };
-                if !is_shareable(&meta, &file_name) {
-                    continue;
-                }
-                let Some(name) = file_name.to_str() else {
-                    continue;
-                };
-                v.push(entry_for(name, format!("{}/{name}", r.vpath), &meta));
             }
             let stamp = r
                 .meta
@@ -451,12 +443,39 @@ pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsErro
                 .ok()
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
-            (v, stamp)
+            let key = ListKey {
+                vpath: r.vpath.clone(),
+                sort: req.sort,
+                order: req.order,
+                dirs_first: req.dirs_first.unwrap_or(true),
+            };
+            // Paging a big folder re-uses one sorted snapshot instead of
+            // re-reading and re-sorting the directory for every page.
+            if let Some(hit) = share.list_cache.get(&key, stamp) {
+                (hit, stamp)
+            } else {
+                let mut v = Vec::new();
+                for item in std::fs::read_dir(&r.path).map_err(VfsError::from_io)? {
+                    let Ok(item) = item else { continue };
+                    let file_name = item.file_name();
+                    // `DirEntry::metadata` does not follow symlinks.
+                    let Ok(meta) = item.metadata() else { continue };
+                    if !is_shareable(&meta, &file_name) {
+                        continue;
+                    }
+                    let Some(name) = file_name.to_str() else {
+                        continue;
+                    };
+                    v.push(entry_for(name, format!("{}/{name}", r.vpath), &meta));
+                }
+                v.sort_by(|a, b| compare(a, b, req));
+                let arc = Arc::new(v);
+                share.list_cache.put(key, stamp, Arc::clone(&arc));
+                (arc, stamp)
+            }
         }
     };
-
-    entries.sort_by(|a, b| compare(a, b, req));
-    let total = entries.len();
+    let total = sorted.len();
 
     let fingerprint = fnv1a(&[
         &total.to_le_bytes(),
@@ -479,7 +498,7 @@ pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsErro
     };
     let limit = usize::from(req.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE));
     let end = offset.saturating_add(limit).min(total);
-    let page: Vec<Entry> = entries.drain(offset.min(total)..end).collect();
+    let page: Vec<Entry> = sorted[offset.min(total)..end].to_vec();
     Ok(Page {
         entries: page,
         next_cursor: (end < total).then(|| encode_cursor(end, fingerprint)),

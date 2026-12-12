@@ -72,6 +72,9 @@ pub struct Options {
     pub password: Option<&'static str>,
     pub max_transfers: Option<usize>,
     pub stall_timeout: Option<Duration>,
+    pub index_cap: Option<usize>,
+    /// Adds files to `<tmp>/share` before the share (and its index) is created.
+    pub setup: Option<fn(&Path)>,
 }
 
 pub fn write(path: &Path, content: &[u8]) {
@@ -100,12 +103,16 @@ impl Harness {
             std::os::unix::fs::symlink("/etc", root.join("etc_link")).unwrap();
         }
 
+        if let Some(setup) = opts.setup {
+            setup(&root);
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let ctx = ReceiverContext::new(ReceiverConfig {
             host_name: "test-host".to_string(),
             tls: false,
             allowed_hosts: allowed_hosts(addr.port(), "test-host", &[]),
+            login_per_minute: alchemydrop_core::auth::LOGIN_ATTEMPTS_PER_MINUTE,
             max_transfers: opts.max_transfers.unwrap_or(DEFAULT_MAX_TRANSFERS),
             stream: StreamConfig {
                 stall_timeout: opts
@@ -120,6 +127,7 @@ impl Harness {
                 std::slice::from_ref(&root),
                 ShareOptions {
                     password: opts.password.map(|p| Redacted::new(p.to_string())),
+                    index_cap: opts.index_cap,
                     ..ShareOptions::default()
                 },
             )
@@ -139,6 +147,15 @@ impl Harness {
             shutdown,
             tmp,
         }
+    }
+
+    /// Waits until the background index has finished its first build.
+    pub fn wait_index(&self) {
+        let share = self.ctx.registry.get(&self.share_id).expect("share");
+        assert!(
+            share.index.wait_built(Duration::from_secs(10)),
+            "index build timed out"
+        );
     }
 
     pub fn api(&self, tail: &str) -> String {
