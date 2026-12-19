@@ -451,3 +451,168 @@ fn zero_download_limit_is_a_usage_error() {
         .assert()
         .code(2);
 }
+
+/// A running `alchemydrop` with both output streams captured.
+struct Spawned {
+    child: Child,
+    stdout: Arc<Mutex<Vec<String>>>,
+    stderr: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Spawned {
+    fn wait_for(lines: &Arc<Mutex<Vec<String>>>, needle: &str, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(line) = lines.lock().unwrap().iter().find(|l| l.contains(needle)) {
+                return line.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no line with `{needle}` in {:?}",
+                lines.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sends SIGINT (Ctrl+C) and returns the exit code and how long it took.
+    #[cfg(unix)]
+    fn interrupt(&mut self) -> (Option<i32>, Duration) {
+        let started = Instant::now();
+        let status = StdCommand::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(exit) = self.child.try_wait().unwrap() {
+                return (exit.code(), started.elapsed());
+            }
+            assert!(Instant::now() < deadline, "did not exit after Ctrl+C");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn spawn_capturing(args: &[&str], envs: &[(&str, &str)]) -> Spawned {
+    let exe = assert_cmd::cargo::cargo_bin("alchemydrop");
+    let mut child = StdCommand::new(exe)
+        .args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let capture = |stream: Box<dyn Read + Send>| {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                sink.lock().unwrap().push(line.trim_end().to_string());
+                line.clear();
+            }
+        });
+        lines
+    };
+    let stdout = capture(Box::new(child.stdout.take().unwrap()));
+    let stderr = capture(Box::new(child.stderr.take().unwrap()));
+    Spawned {
+        child,
+        stdout,
+        stderr,
+    }
+}
+
+/// The loopback authority in `Open this address in your browser: http://127.0.0.1:PORT/admin#t=…`.
+fn dashboard_authority(line: &str) -> String {
+    let url = line
+        .split_whitespace()
+        .find(|w| w.starts_with("http://"))
+        .unwrap_or_else(|| panic!("no dashboard address in `{line}`"));
+    url.strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn ui_without_a_window_falls_back_to_the_dashboard_and_stays_healthy() {
+    // ALCHEMYDROP_NO_WINDOW makes window creation "unavailable", exactly like a
+    // Linux box without DISPLAY or a headless machine.
+    let mut p = spawn_capturing(
+        &[
+            "share",
+            ".",
+            "--ui",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--admin-port",
+            "0",
+        ],
+        &[
+            ("ALCHEMYDROP_NO_WINDOW", "1"),
+            ("ALCHEMYDROP_NO_BROWSER", "1"),
+        ],
+    );
+    let note = Spawned::wait_for(&p.stderr, "--ui unavailable", Duration::from_secs(20));
+    assert!(note.ends_with("falling back to --browser"), "{note}");
+
+    // The terminal path took over: the banner, the share URL and the dashboard.
+    Spawned::wait_for(&p.stdout, "Press Ctrl+C", Duration::from_secs(10));
+    let url_line = Spawned::wait_for(&p.stdout, "URL:", Duration::from_secs(5));
+    let url = url_line.trim_start().strip_prefix("URL:").unwrap().trim();
+    let (authority, _, _) = split_url(url);
+    assert_eq!(http_get(authority, "/healthz").0, 200);
+    let dash = Spawned::wait_for(&p.stdout, "Open this address", Duration::from_secs(5));
+    let admin = dashboard_authority(&dash);
+    assert!(admin.starts_with("127.0.0.1:"), "{admin}");
+    assert_eq!(http_get(&admin, "/admin").0, 200);
+
+    // Still running, and Ctrl+C ends it cleanly.
+    assert!(p.child.try_wait().unwrap().is_none());
+    let (code, took) = p.interrupt();
+    assert_eq!(code, Some(0));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn ui_command_without_paths_also_falls_back() {
+    let mut p = spawn_capturing(
+        &[
+            "ui",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--admin-port",
+            "0",
+        ],
+        &[
+            ("ALCHEMYDROP_NO_WINDOW", "1"),
+            ("ALCHEMYDROP_NO_BROWSER", "1"),
+        ],
+    );
+    Spawned::wait_for(&p.stderr, "--ui unavailable", Duration::from_secs(20));
+    let dash = Spawned::wait_for(&p.stdout, "Open this address", Duration::from_secs(10));
+    let admin = dashboard_authority(&dash);
+    assert_eq!(http_get(&admin, "/admin").0, 200);
+    let (code, _) = p.interrupt();
+    assert_eq!(code, Some(0));
+}

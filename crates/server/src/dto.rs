@@ -418,6 +418,24 @@ pub struct CreateShareBody {
     pub label: Option<String>,
 }
 
+impl CreateShareBody {
+    /// The control-API request this body describes.
+    #[must_use]
+    pub fn into_request(self) -> alchemydrop_core::admin::CreateShareRequest {
+        alchemydrop_core::admin::CreateShareRequest {
+            paths: self
+                .paths
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
+            password: self.password.map(alchemydrop_core::redact::Redacted::new),
+            expires_in: self.expires_in_secs.map(std::time::Duration::from_secs),
+            max_downloads: self.max_downloads,
+            label: self.label,
+        }
+    }
+}
+
 /// Body of `PATCH /admin/api/shares/:id`. Absent fields are left alone; `null`
 /// removes a setting.
 #[derive(Debug, Clone, Default, Deserialize, TS)]
@@ -439,6 +457,23 @@ pub struct ShareSettingsPatchBody {
     #[serde(default)]
     #[ts(optional)]
     pub sign_out_receivers: Option<bool>,
+}
+
+impl ShareSettingsPatchBody {
+    /// The control-API patch this body describes.
+    #[must_use]
+    pub fn into_patch(self) -> alchemydrop_core::admin::ShareSettingsPatch {
+        alchemydrop_core::admin::ShareSettingsPatch {
+            password: self
+                .password
+                .into_option(alchemydrop_core::redact::Redacted::new),
+            expires_in: self
+                .expires_in_secs
+                .into_option(std::time::Duration::from_secs),
+            max_downloads: self.max_downloads.into_option(|n| n),
+            sign_out_receivers: self.sign_out_receivers.unwrap_or(false),
+        }
+    }
 }
 
 /// Response of `POST /admin/api/shares`.

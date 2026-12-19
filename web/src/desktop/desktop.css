@@ -1,0 +1,70 @@
+/* Native window only. Shared admin styles live in src/shared/admin/admin.css. */
+.dsk-shell {
+  position: relative;
+  /* The window has its own title bar; no browser chrome to account for. */
+  min-height: 100vh;
+}
+.dsk-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 60vh;
+  padding: var(--space-5);
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: center;
+}
+.dsk-drop-icon {
+  width: 64px;
+  height: 64px;
+  color: var(--text-muted);
+}
+.dsk-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.dsk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  font-size: 28px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--surface) 88%, var(--accent));
+  border: 4px dashed var(--accent);
+  /* Let the native drop event through; the overlay is only a visual cue. */
+  pointer-events: none;
+}
+.dsk-overlay p {
+  margin: 0;
+}
+.dsk-overlay-icon {
+  width: 72px;
+  height: 72px;
+}
+.adm-qr {
+  image-rendering: pixelated;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dsk-overlay {
+    animation: dsk-fade 120ms ease-out;
+  }
+}
+@keyframes dsk-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

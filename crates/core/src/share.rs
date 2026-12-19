@@ -378,6 +378,15 @@ fn hash_password(password: &str) -> Result<String, ShareError> {
         .map_err(|e| ShareError::Password(e.to_string()))
 }
 
+/// Checks that `path` could be shared as a root (exists, not hidden, not a
+/// symlink, a regular file or folder) without creating anything.
+///
+/// # Errors
+/// The same [`ShareError`] that creating a share with this path would return.
+pub fn check_root(path: &Path) -> Result<(), ShareError> {
+    make_root(path).map(|_| ())
+}
+
 /// Validates one path and turns it into a root (alias assigned later).
 fn make_root(path: &Path) -> Result<(String, ShareRoot), ShareError> {
     let shown = path.display().to_string();

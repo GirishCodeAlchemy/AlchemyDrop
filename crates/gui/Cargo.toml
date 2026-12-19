@@ -9,11 +9,23 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+alchemydrop-core.workspace = true
+alchemydrop-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tauri = { version = "2", features = ["image-png"] }
+# Native dialogs, clipboard and "open in browser" are invoked from Rust only;
+# none of them is granted to the webview (capabilities/main.json).
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-opener = { version = "2", default-features = false }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

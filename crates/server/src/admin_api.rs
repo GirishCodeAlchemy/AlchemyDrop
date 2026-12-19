@@ -18,12 +18,8 @@ use crate::{
     },
 };
 use alchemydrop_core::{
-    admin::{
-        AdminError, AdminEvent, AdminService, CreateShareRequest, SessionId, ShareId,
-        ShareSettingsPatch, StopReason,
-    },
+    admin::{AdminError, AdminEvent, AdminService, SessionId, ShareId, StopReason},
     auth::{self, AdminAuth, LoginLimiter},
-    redact::Redacted,
 };
 use axum::{
     body::Body,
@@ -273,14 +269,7 @@ async fn create_share(
     req: Request,
 ) -> Result<Response, AdminApiError> {
     let body: CreateShareBody = read_json(req).await?;
-    let request = CreateShareRequest {
-        paths: body.paths.into_iter().map(PathBuf::from).collect(),
-        password: body.password.map(Redacted::new),
-        expires_in: body.expires_in_secs.map(Duration::from_secs),
-        max_downloads: body.max_downloads,
-        label: body.label,
-    };
-    let created = state.admin.create_share(request).await?;
+    let created = state.admin.create_share(body.into_request()).await?;
     let mut res = Json(ShareCreatedDto::from(created)).into_response();
     *res.status_mut() = StatusCode::CREATED;
     Ok(res)
@@ -300,15 +289,9 @@ async fn update_share(
     req: Request,
 ) -> Result<Response, AdminApiError> {
     let body: ShareSettingsPatchBody = read_json(req).await?;
-    let patch = ShareSettingsPatch {
-        password: body.password.into_option(Redacted::new),
-        expires_in: body.expires_in_secs.into_option(Duration::from_secs),
-        max_downloads: body.max_downloads.into_option(|n| n),
-        sign_out_receivers: body.sign_out_receivers.unwrap_or(false),
-    };
     let status = state
         .admin
-        .update_share(&ShareId::from_text(id), patch)
+        .update_share(&ShareId::from_text(id), body.into_patch())
         .await?;
     Ok(Json(status).into_response())
 }

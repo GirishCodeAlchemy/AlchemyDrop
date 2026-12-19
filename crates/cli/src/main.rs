@@ -169,7 +169,7 @@ fn run_mode(params: StartParams, mode: Mode, no_tui: bool) -> Result<(), CliErro
         Mode::Terminal | Mode::Browser => {
             runtime.block_on(run_terminal(params, mode, no_tui, &shutdown))
         }
-        Mode::Ui => run_ui(&runtime, params, &shutdown),
+        Mode::Ui => run_ui(&runtime, params, no_tui, &shutdown),
     }
 }
 
@@ -187,7 +187,17 @@ async fn run_terminal(
     shutdown: &CancellationToken,
 ) -> Result<(), CliError> {
     let running = share::start(params, shutdown.clone()).await?;
+    run_frontend(running, mode, no_tui, shutdown).await
+}
 
+/// Runs the terminal front-end (plus the dashboard in `Browser` mode) on an
+/// already started share, then stops everything.
+async fn run_frontend(
+    running: share::Running,
+    mode: Mode,
+    no_tui: bool,
+    shutdown: &CancellationToken,
+) -> Result<(), CliError> {
     // Ctrl+C / SIGTERM outside raw mode (plain output) end the program.
     let signal_token = shutdown.clone();
     tokio::spawn(async move {
@@ -219,11 +229,13 @@ async fn run_terminal(
 }
 
 /// `--ui`: the **main thread** belongs to the native window; the runtime keeps
-/// serving on its worker threads.
+/// serving on its worker threads. If no window can be created, the browser
+/// dashboard (and the terminal) take over on the same running share.
 #[cfg(feature = "gui")]
 fn run_ui(
     runtime: &tokio::runtime::Runtime,
     params: StartParams,
+    no_tui: bool,
     shutdown: &CancellationToken,
 ) -> Result<(), CliError> {
     let running = runtime.block_on(share::start(params, shutdown.clone()))?;
@@ -235,24 +247,28 @@ fn run_ui(
         signal_token.cancel();
     });
 
-    match alchemydrop_gui::run(runtime.handle().clone(), shutdown.clone()) {
-        Ok(()) => {}
+    let context = alchemydrop_gui::GuiContext {
+        admin: running.admin().clone(),
+        runtime: runtime.handle().clone(),
+        shutdown: shutdown.clone(),
+        initial_share: running.share_id().cloned(),
+    };
+    match alchemydrop_gui::run(context) {
+        Ok(()) => {
+            shutdown.cancel();
+            runtime.block_on(running.drain());
+            Ok(())
+        }
         Err(alchemydrop_gui::GuiError::Unavailable(reason)) => {
             eprintln!("--ui unavailable: {reason}; falling back to --browser");
-            match runtime.block_on(running.dashboard().open()) {
-                Ok(message) => println!("{message}"),
-                Err(e) => eprintln!("{e}"),
-            }
-            runtime.block_on(share::wait_for_stop(shutdown));
+            runtime.block_on(run_frontend(running, Mode::Browser, no_tui, shutdown))
         }
         Err(e) => {
+            shutdown.cancel();
             runtime.block_on(running.drain());
-            return Err(CliError::Runtime(anyhow::Error::new(e)));
+            Err(CliError::Runtime(anyhow::Error::new(e)))
         }
     }
-    shutdown.cancel();
-    runtime.block_on(running.drain());
-    Ok(())
 }
 
 /// Headless build: no window is available, so `--ui` behaves like `--browser`.
@@ -260,6 +276,7 @@ fn run_ui(
 fn run_ui(
     runtime: &tokio::runtime::Runtime,
     params: StartParams,
+    no_tui: bool,
     shutdown: &CancellationToken,
 ) -> Result<(), CliError> {
     eprintln!("--ui unavailable: this build has no GUI support; falling back to --browser");
@@ -267,5 +284,5 @@ fn run_ui(
         with_admin: true,
         ..params
     };
-    runtime.block_on(run_terminal(params, Mode::Browser, false, shutdown))
+    runtime.block_on(run_terminal(params, Mode::Browser, no_tui, shutdown))
 }

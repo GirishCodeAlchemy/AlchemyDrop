@@ -65,6 +65,24 @@ export default tseslint.config(
     rules: secureContextBans,
   },
   {
+    // Only the native window talks to Tauri (plan.md §9.3); the shared components
+    // and the other entries stay free of it so they keep working in a browser.
+    files: ['src/receiver/**/*.{ts,tsx}', 'src/shared/**/*.{ts,tsx}', 'src/admin/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@tauri-apps/*'],
+              message: 'Import @tauri-apps/api only in src/desktop.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['*.config.{js,ts}', 'scripts/**', 'e2e/**'],
     languageOptions: { globals: { ...globals.node } },
   },

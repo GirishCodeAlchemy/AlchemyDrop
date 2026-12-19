@@ -258,6 +258,36 @@ async fn create_status_update_stop() {
 }
 
 #[tokio::test]
+async fn check_path_applies_the_same_rules_as_create_share_without_creating_anything() {
+    let f = fixture();
+    assert!(f.admin.check_path(&f.root).is_ok());
+    assert!(f.admin.check_path(&f.root.join("a.txt")).is_ok());
+    assert!(matches!(
+        f.admin.check_path(&f.dir.path().join("missing")),
+        Err(AdminError::InvalidPath(_))
+    ));
+    let hidden = f.dir.path().join(".secret");
+    fs::create_dir(&hidden).unwrap();
+    assert!(matches!(
+        f.admin.check_path(&hidden),
+        Err(AdminError::HiddenOrSymlinkRoot(_))
+    ));
+    #[cfg(unix)]
+    {
+        let link = f.dir.path().join("link");
+        std::os::unix::fs::symlink(&f.root, &link).unwrap();
+        assert!(matches!(
+            f.admin.check_path(&link),
+            Err(AdminError::HiddenOrSymlinkRoot(_))
+        ));
+    }
+    assert!(
+        f.admin.list_shares().is_empty(),
+        "checking creates no share"
+    );
+}
+
+#[tokio::test]
 async fn invalid_requests_are_rejected_with_the_right_error() {
     let f = fixture();
     assert!(matches!(

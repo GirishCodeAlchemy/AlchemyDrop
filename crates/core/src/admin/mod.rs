@@ -239,6 +239,18 @@ impl AdminService {
         Ok(created)
     }
 
+    /// Checks whether `path` could be shared, with the exact rules of
+    /// [`create_share`](Self::create_share) (exists, not hidden, not a
+    /// symlink, regular file or folder). Does blocking file I/O: call it from
+    /// a blocking task. Used by front-ends that accept dropped files, to
+    /// report every unusable path instead of only the first.
+    ///
+    /// # Errors
+    /// [`AdminError::InvalidPath`] or [`AdminError::HiddenOrSymlinkRoot`].
+    pub fn check_path(&self, path: &std::path::Path) -> Result<(), AdminError> {
+        crate::share::check_root(path).map_err(map_share_error)
+    }
+
     /// Changes a running share's password, expiry or download limit.
     ///
     /// A new password applies to **new** sessions; current receivers keep

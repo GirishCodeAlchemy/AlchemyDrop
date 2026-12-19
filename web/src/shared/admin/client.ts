@@ -11,8 +11,8 @@ export type ConnectionState = 'open' | 'reconnecting' | 'closed';
 
 /**
  * Everything the dashboard needs from the sender. The browser build talks to
- * the loopback admin API (`HttpAdminClient`); the desktop window (M5) will
- * implement the same interface over Tauri commands.
+ * the loopback admin API (`HttpAdminClient`); the desktop window (`TauriAdminClient`)
+ * implements the same interface over Tauri commands.
  */
 export interface AdminClient {
   info(): Promise<ServerInfo>;

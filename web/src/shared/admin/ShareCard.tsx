@@ -19,6 +19,12 @@ export interface ShareCardProps {
   onKick: (sessionId: string) => void;
   onDismiss: (id: string) => void;
   loadAccessLog: (id: string) => Promise<AccessLogEntry[]>;
+  /** Native copy (the desktop window). Without it the link is copied from the input. */
+  onCopyLink?: (url: string) => Promise<boolean>;
+  /** Shows an "Open in browser" button (the desktop window, for self-testing). */
+  onOpenInBrowser?: (id: string) => void;
+  /** Edge of the QR code in pixels (default 160). */
+  qrSize?: number;
 }
 
 const ENDED: Record<StopReason, string> = {
@@ -37,6 +43,9 @@ export function ShareCard({
   onKick,
   onDismiss,
   loadAccessLog,
+  onCopyLink,
+  onOpenInBrowser,
+  qrSize = 160,
 }: ShareCardProps) {
   const { status, ended } = view;
   const { summary } = status;
@@ -47,6 +56,12 @@ export function ShareCard({
   const title = summary.label ?? summary.roots.map((r) => r.alias).join(', ');
 
   const copy = () => {
+    if (onCopyLink) {
+      void onCopyLink(summary.url).then((ok) =>
+        toast(ok ? 'Link copied.' : 'Could not copy the link. Select it and press Cmd/Ctrl+C.'),
+      );
+      return;
+    }
     toast(
       copyFromInput(urlInput.current)
         ? 'Link copied.'
@@ -121,6 +136,11 @@ export function ShareCard({
               <Button icon="copy" onClick={copy}>
                 Copy link
               </Button>
+              {onOpenInBrowser && (
+                <Button icon="forward" onClick={() => onOpenInBrowser(summary.id)}>
+                  Open in browser
+                </Button>
+              )}
             </div>
             <p className="adm-muted">
               Anyone on your network with this link can download. It stops working when you stop
@@ -131,8 +151,8 @@ export function ShareCard({
             <img
               className="adm-qr"
               alt="QR code for the share link"
-              width={160}
-              height={160}
+              width={qrSize}
+              height={qrSize}
               src={`data:image/svg+xml;utf8,${encodeURIComponent(status.qr_svg)}`}
             />
           )}

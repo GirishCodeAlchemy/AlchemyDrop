@@ -120,7 +120,7 @@ fn ci() -> Result<()> {
     step("4/6 tests");
     cargo(&["test", "--workspace", "--all-features"])?;
 
-    step("5/6 headless build (no GUI / WebKit dependency)");
+    step("5/6 headless build (no GUI / WebKit dependency) and GUI dependency audit");
     cargo(&[
         "build",
         "-p",
@@ -130,6 +130,7 @@ fn ci() -> Result<()> {
         "tls",
     ])?;
     check_headless_has_no_gui()?;
+    check_gui_dependencies()?;
 
     step("6/6 generated TypeScript types are in sync");
     gen_types(true)?;
@@ -165,6 +166,67 @@ fn check_headless_has_no_gui() -> Result<()> {
         }
     }
     println!("headless dependency tree is GUI-free");
+    Ok(())
+}
+
+/// Runs `cargo tree` for the GUI crate and returns stdout.
+fn gui_tree(extra: &[&str]) -> Result<String> {
+    let out = Command::new(cargo_bin())
+        .args(["tree", "-p", "alchemydrop-gui", "--prefix", "none"])
+        .args(extra)
+        .current_dir(root())
+        .output()
+        .context("running cargo tree")?;
+    if !out.status.success() {
+        bail!(
+            "cargo tree failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The window may only use the plugins that Rust calls itself (dialog, clipboard,
+/// opener). No shell/http/etc. plugin may enter the tree, `tauri-plugin-fs` only as
+/// the library `tauri-plugin-dialog` needs (it is never registered), and Tauri's
+/// `devtools` feature must stay off so release builds have no inspector.
+fn check_gui_dependencies() -> Result<()> {
+    const ALLOWED: [&str; 5] = [
+        "tauri-plugin", // build-time helper used by the plugins above
+        "tauri-plugin-clipboard-manager",
+        "tauri-plugin-dialog",
+        "tauri-plugin-fs",
+        "tauri-plugin-opener",
+    ];
+    let tree = gui_tree(&["-e", "normal"])?;
+    for line in tree.lines() {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        if name.starts_with("tauri-plugin") && !ALLOWED.contains(&name) {
+            bail!("GUI dependency tree contains an unapproved plugin: {line}");
+        }
+    }
+    // fs is tolerated only as a library of the dialog plugin.
+    let fs_users = gui_tree(&[
+        "-e",
+        "normal",
+        "--invert",
+        "tauri-plugin-fs",
+        "--depth",
+        "1",
+    ])?;
+    let users: Vec<&str> = fs_users
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|n| *n != "tauri-plugin-fs")
+        .collect();
+    if users != ["tauri-plugin-dialog"] {
+        bail!("tauri-plugin-fs may only be pulled in by tauri-plugin-dialog, found {users:?}");
+    }
+    let features = gui_tree(&["-e", "features", "--invert", "tauri"])?;
+    if features.lines().any(|l| l.contains("feature \"devtools\"")) {
+        bail!("the Tauri `devtools` feature is enabled; release builds must not ship an inspector");
+    }
+    println!("GUI dependency tree: only dialog/clipboard/opener plugins, no shell/http, no devtools feature");
     Ok(())
 }
 
