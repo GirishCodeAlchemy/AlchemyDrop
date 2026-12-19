@@ -114,6 +114,7 @@ impl Harness {
         let ctx = ReceiverContext::new(ReceiverConfig {
             host_name: "test-host".to_string(),
             tls: false,
+            tls_fingerprint: None,
             allowed_hosts: allowed_hosts(addr.port(), "test-host", &[]),
             login_per_minute: alchemydrop_core::auth::LOGIN_ATTEMPTS_PER_MINUTE,
             heartbeat: opts.heartbeat.unwrap_or(DEFAULT_HEARTBEAT),

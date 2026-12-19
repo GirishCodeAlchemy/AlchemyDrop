@@ -40,6 +40,7 @@ pub fn fixture() -> Fixture {
     let ctx = ReceiverContext::new(ReceiverConfig {
         host_name: "test-host".to_string(),
         tls: false,
+        tls_fingerprint: None,
         allowed_hosts: allowed_hosts(47800, "test-host", &[]),
         max_transfers: DEFAULT_MAX_TRANSFERS,
         stream: StreamConfig::default(),
@@ -55,6 +56,8 @@ pub fn fixture() -> Fixture {
             port: 47800,
             mode: ServerMode::Http,
             tls_fingerprint: None,
+            tls_fingerprint_full: None,
+            tls_pin: None,
             version: "0.0.0".to_string(),
         },
     );

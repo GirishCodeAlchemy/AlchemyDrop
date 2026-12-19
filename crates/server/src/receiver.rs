@@ -57,10 +57,18 @@ pub(crate) fn authorize(
     addr: SocketAddr,
 ) -> Result<(Arc<Share>, Session), ApiError> {
     let share = ctx.registry.get(share_id).ok_or(ApiError::NotFound)?;
+    // `Authorization: Bearer <session id>` (the CLI) or the session cookie (browsers).
+    // Both name the same server-side session, so the IP binding applies to both.
     let sid = headers
-        .get(header::COOKIE)
+        .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|c| auth::session_from_cookie_header(c, share_id))
+        .and_then(auth::session_from_bearer_header)
+        .or_else(|| {
+            headers
+                .get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|c| auth::session_from_cookie_header(c, share_id))
+        })
         .ok_or(ApiError::NotFound)?;
     let session = ctx
         .sessions
@@ -187,6 +195,7 @@ pub async fn info(
         roots: None,
         expires_at: None,
         tls: None,
+        tls_fingerprint: ctx.tls.then(|| ctx.tls_fingerprint.clone()).flatten(),
         features: None,
     };
     if authorize(&ctx, &share_id, &headers, addr).is_ok() {

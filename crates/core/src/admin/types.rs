@@ -94,10 +94,20 @@ pub struct ServerInfo {
     pub port: u16,
     /// `http` or `https`.
     pub mode: ServerMode,
-    /// Certificate fingerprint (set by `--tls` in a later phase).
+    /// Short certificate SHA-256 (`XXXX-XXXX-XXXX-XXXX`), set with `--tls`.
+    /// Receivers compare it with what their browser shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tls_fingerprint: Option<String>,
+    /// Full certificate SHA-256 as colon-separated hex, set with `--tls`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tls_fingerprint_full: Option<String>,
+    /// SPKI pin (base64url) that goes into share links as `&fp=`. Not sent to
+    /// the UIs: they only ever see the finished link.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub tls_pin: Option<String>,
     /// Program version.
     pub version: String,
 }
@@ -390,6 +400,8 @@ pub struct ShareCreated {
     pub roots: Vec<RootSummary>,
     /// Expiry, milliseconds since the Unix epoch.
     pub expires_at: Option<i64>,
+    /// Short certificate fingerprint when the share is served over HTTPS.
+    pub tls_fingerprint: Option<String>,
 }
 
 /// Changes to a running share. `None` leaves a setting alone; `Some(None)`

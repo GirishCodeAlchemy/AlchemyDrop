@@ -13,6 +13,7 @@
 //! * [`events`] / [`meter`] — event bus and transfer metering;
 //! * [`hash`] — lazy cached SHA-256;
 //! * [`context`] — shared receiver state and request guards' policy;
+//! * `tls` (feature `tls`) — device identity, fingerprints and the rustls server config;
 //! * [`redact`] — secret wrapper that keeps tokens out of logs.
 //!
 //! `unsafe` is denied crate-wide and only allowed inside [`platform`], where
@@ -35,6 +36,8 @@ pub mod platform;
 pub mod power;
 pub mod redact;
 pub mod share;
+#[cfg(feature = "tls")]
+pub mod tls;
 pub mod transfer;
 pub mod util;
 pub mod vfs;

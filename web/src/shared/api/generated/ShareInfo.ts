@@ -38,6 +38,11 @@ expires_at?: number,
  */
 tls?: boolean, 
 /**
+ * Short certificate fingerprint (`XXXX-XXXX-XXXX-XXXX`) when served over
+ * HTTPS. Public: the certificate itself is sent to anyone who connects.
+ */
+tls_fingerprint?: string, 
+/**
  * Optional server capabilities (session required).
  */
 features?: Features, };

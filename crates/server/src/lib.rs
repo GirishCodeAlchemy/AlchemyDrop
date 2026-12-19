@@ -24,3 +24,5 @@ pub mod router;
 mod transfers;
 
 pub use alchemydrop_core as core;
+#[cfg(feature = "tls")]
+pub use rustls;

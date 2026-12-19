@@ -408,6 +408,14 @@ pub fn set_cookie_value(share_id: &str, session_id: &str, secure: bool) -> Strin
     )
 }
 
+/// Extracts the session id from an `Authorization: Bearer <id>` header value.
+#[must_use]
+pub fn session_from_bearer_header(header: &str) -> Option<&str> {
+    let (scheme, value) = header.trim().split_once(' ')?;
+    let value = value.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !value.is_empty()).then_some(value)
+}
+
 /// Extracts the session id for `share_id` from a `Cookie` header value.
 #[must_use]
 pub fn session_from_cookie_header<'a>(header: &'a str, share_id: &str) -> Option<&'a str> {
@@ -424,6 +432,15 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn bearer_header_parsing() {
+        assert_eq!(session_from_bearer_header("Bearer abc"), Some("abc"));
+        assert_eq!(session_from_bearer_header("bearer  abc "), Some("abc"));
+        assert_eq!(session_from_bearer_header("Basic abc"), None);
+        assert_eq!(session_from_bearer_header("Bearer "), None);
+        assert_eq!(session_from_bearer_header("Bearer"), None);
     }
 
     #[test]

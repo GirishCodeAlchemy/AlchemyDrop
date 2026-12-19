@@ -6,7 +6,7 @@
 
 use crate::fmt;
 use alchemydrop_core::{
-    admin::{AdminEvent, AdminService, ShareId, StopReason},
+    admin::{AdminEvent, AdminService, ServerMode, ShareId, StopReason},
     util,
 };
 use std::{
@@ -16,6 +16,11 @@ use std::{
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
+
+/// "How receivers verify this" (plan §10.4.3), shown wherever a fingerprint is.
+pub const TLS_HELP: &str = "How receivers verify this: browsers show a warning because the \
+certificate is self-signed. Accept it, then (for sensitive files) compare the fingerprint in the \
+browser's certificate viewer with the one above. `alchemydrop get` checks it automatically from the link.";
 
 /// Prints the startup banner for `share`.
 pub fn print_banner(admin: &AdminService, share: Option<&ShareId>, dashboard_url: Option<&str>) {
@@ -51,7 +56,21 @@ pub fn print_banner(admin: &AdminService, share: Option<&ShareId>, dashboard_url
     if let Some(url) = dashboard_url {
         println!("  Dashboard: {url}   (this computer only)");
     }
-    println!("  Mode:      HTTP (unencrypted on the LAN)");
+    match info.mode {
+        ServerMode::Http => {
+            println!("  Mode:      HTTP (unencrypted on the LAN; use --tls for sensitive files)");
+        }
+        ServerMode::Https => {
+            println!("  Mode:      HTTPS (TLS 1.3, self-signed certificate)");
+            if let Some(fp) = &info.tls_fingerprint {
+                println!("  Fingerprint: {fp}  (certificate SHA-256)");
+            }
+            if let Some(full) = &info.tls_fingerprint_full {
+                println!("               {full}");
+            }
+            println!("  {TLS_HELP}");
+        }
+    }
     if let Some(url) = share
         .and_then(|id| admin.share_status(id).ok())
         .map(|s| s.summary.url.expose().to_string())

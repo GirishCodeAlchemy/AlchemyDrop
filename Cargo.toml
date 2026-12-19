@@ -54,6 +54,15 @@ mime_guess = "2"
 assert_cmd = "2"
 ratatui = "0.30"
 keepawake = "0.6"
+directories = "6"
+indicatif = "0.18"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# 0.24 is still a pre-release; reqwest 0.13 and tokio-rustls 0.26 are built on 0.23.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+time = "0.3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+x509-parser = "0.18"
 
 [workspace.lints.rust]
 unused_must_use = "deny"

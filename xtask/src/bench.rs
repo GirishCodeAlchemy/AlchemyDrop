@@ -11,6 +11,9 @@
 //! * `--matrix` — single-file runs over chunk size × queue depth × `SO_SNDBUF`;
 //! * `--memory` — N concurrent clients × a huge sparse file, asserting the
 //!   server's peak RSS stays below 150 MiB;
+//! * `--tls` — `alchemydrop get` against the same sparse file served over plain
+//!   HTTP and over HTTPS (`share --tls`, pinned), reporting MB/s, CPU and RSS of
+//!   the sender for both and the HTTPS/HTTP ratio;
 //! * `--remote <ip>` — LAN run: serve on `<ip>`, print the `iperf3` and `curl`
 //!   commands for the receiver, read the results and append a row to
 //!   `docs/benchmarks.md`.
@@ -63,6 +66,12 @@ pub struct BenchArgs {
     /// Size of the huge file in the memory test, in GiB.
     #[arg(long, default_value_t = 20)]
     mem_gib: u64,
+    /// Compare `alchemydrop get` over HTTP and over HTTPS (pinned) on loopback.
+    #[arg(long)]
+    tls: bool,
+    /// Size of the file transferred by `--tls`, in GiB (it is really written by the receiver).
+    #[arg(long, default_value_t = 2)]
+    tls_gib: u64,
     /// LAN mode: the sender's LAN IP as the receiver sees it.
     #[arg(long, value_name = "IP")]
     remote: Option<String>,
@@ -120,6 +129,13 @@ pub fn run(args: &BenchArgs) -> Result<()> {
 
     if let Some(ip) = &args.remote {
         return lan(args, &bin, ip);
+    }
+    if args.tls {
+        let results = tls_compare(args, &bin)?;
+        if args.record {
+            append_loopback_rows(&results)?;
+        }
+        return Ok(());
     }
 
     prepare_data(args)?;
@@ -231,6 +247,7 @@ struct Env {
     depth: Option<u64>,
     sndbuf: Option<String>,
     http_buf: Option<u64>,
+    tls: bool,
 }
 
 impl Env {
@@ -243,7 +260,7 @@ impl Env {
             self.sndbuf.clone().unwrap_or_else(|| "default".into()),
             self.http_buf
                 .map_or("default".to_string(), |c| format!("{}K", c / 1024)),
-        )
+        ) + if self.tls { " tls=on" } else { "" }
     }
 }
 
@@ -253,6 +270,8 @@ struct Server {
     addr: String,
     share_id: String,
     token: String,
+    /// The full share link as printed by the sender (token and, for HTTPS, pin).
+    url: String,
 }
 
 impl Server {
@@ -264,6 +283,12 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .env("ALCHEMYDROP_LOGIN_RATE", "1000");
+        if env.tls {
+            // A private identity: benchmarks never touch the user's real one.
+            let config = root().join("target/bench/config");
+            fs::create_dir_all(&config)?;
+            cmd.arg("--tls").env("ALCHEMYDROP_CONFIG_DIR", config);
+        }
         if let Some(c) = env.chunk {
             cmd.env("ALCHEMYDROP_CHUNK_SIZE", c.to_string());
         }
@@ -293,10 +318,14 @@ impl Server {
             }
         }
         let url = url.context("server did not print a URL")?;
-        // http://ADDR/s/ID#k=TOKEN
-        let rest = url.strip_prefix("http://").context("unexpected URL")?;
+        // http(s)://ADDR/s/ID#k=TOKEN[&fp=PIN]
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .context("unexpected URL")?;
         let (addr, tail) = rest.split_once('/').context("unexpected URL")?;
         let (path, token) = tail.split_once("#k=").context("unexpected URL")?;
+        let token = token.split('&').next().unwrap_or(token);
         let share_id = path.strip_prefix("s/").context("unexpected URL")?;
         Ok(Self {
             child,
@@ -304,6 +333,7 @@ impl Server {
             addr: addr.to_string(),
             share_id: share_id.to_string(),
             token: token.to_string(),
+            url: url.clone(),
         })
     }
 
@@ -661,6 +691,71 @@ fn memory(args: &BenchArgs, bin: &Path) -> Result<Outcome> {
         }
         Ok(total)
     })
+}
+
+/// `alchemydrop get` of one file from a plain and from a TLS sender, same data, same machine.
+fn tls_compare(args: &BenchArgs, bin: &Path) -> Result<Vec<Outcome>> {
+    let share = root().join("target/bench/get-data");
+    let out = root().join("target/bench/get-out");
+    fs::create_dir_all(&share)?;
+    let bytes = args.tls_gib * GIB;
+    sparse(&share.join("big.bin"), bytes)?;
+    println!(
+        "\nget over HTTP vs HTTPS (loopback, {} GiB, 4 parallel connections)",
+        args.tls_gib
+    );
+    let mut outcomes = Vec::new();
+    for tls in [false, true] {
+        let env = Env {
+            tls,
+            ..Env::default()
+        };
+        let server = Server::start(bin, &share, "127.0.0.1", &env)?;
+        let pid = server.pid();
+        let _ = fs::remove_dir_all(&out);
+        let sampler = Sampler::start(pid);
+        let cpu0 = cpu_seconds(pid);
+        let started = Instant::now();
+        let status = Command::new(bin)
+            .args(["get", &server.url, "--quiet", "--parallel", "4", "-o"])
+            .arg(&out)
+            .stdin(Stdio::null())
+            .status();
+        let secs = started.elapsed().as_secs_f64();
+        let cpu = cpu_seconds(pid) - cpu0;
+        let peak = sampler.finish();
+        server.stop();
+        let status = status.context("running alchemydrop get")?;
+        let written = fs::metadata(out.join("get-data/big.bin")).map_or(0, |m| m.len());
+        let _ = fs::remove_dir_all(&out);
+        if !status.success() || written != bytes {
+            bail!("get failed (status {status}, {written} of {bytes} bytes written)");
+        }
+        let outcome = Outcome {
+            name: if tls { "get-https" } else { "get-http" }.to_string(),
+            settings: env.describe(),
+            bytes,
+            secs,
+            cpu_pct: cpu / secs.max(1e-9) * 100.0,
+            peak_rss_mib: peak,
+        };
+        println!(
+            "  {:<14} {:>9.1} MB/s  sender cpu {:>5.0}%  sender peak RSS {:>6.1} MiB  ({:.2}s)",
+            outcome.name,
+            outcome.mb_per_s(),
+            outcome.cpu_pct,
+            outcome.peak_rss_mib,
+            outcome.secs
+        );
+        outcomes.push(outcome);
+    }
+    if let [http, https] = outcomes.as_slice() {
+        println!(
+            "  HTTPS runs at {:.0}% of the HTTP speed",
+            https.mb_per_s() / http.mb_per_s().max(1e-9) * 100.0
+        );
+    }
+    Ok(outcomes)
 }
 
 /// Raw loopback ceiling: one std TCP stream, 1 MiB writes and reads, no HTTP,

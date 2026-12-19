@@ -251,6 +251,8 @@ mod tests {
             port: 1,
             mode: alchemydrop_core::admin::ServerMode::Http,
             tls_fingerprint: None,
+            tls_fingerprint_full: None,
+            tls_pin: None,
             version: "0".into(),
         });
         m.move_selection(1);

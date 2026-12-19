@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AggregateSpeed, ShareList, useAdmin } from '@shared/admin';
+import { AggregateSpeed, ShareList, TlsHelp, useAdmin } from '@shared/admin';
 import { Button, EmptyState, Icon, ToastHost, useToasts } from '@shared/ui';
 import type { ServerInfo } from '@shared/api/generated/ServerInfo';
 import { useActivityToasts } from './activity';
@@ -36,10 +36,7 @@ export function DesktopApp({ client }: { client: DesktopClient }) {
 }
 
 function modeText(info: ServerInfo): string {
-  if (info.mode === 'https') {
-    return info.tls_fingerprint ? `HTTPS · fingerprint ${info.tls_fingerprint}` : 'HTTPS';
-  }
-  return 'HTTP, unencrypted on your network';
+  return info.mode === 'https' ? 'HTTPS' : 'HTTP, unencrypted on your network';
 }
 
 function Desktop({ client }: { client: DesktopClient }) {
@@ -146,6 +143,9 @@ function Desktop({ client }: { client: DesktopClient }) {
             <p className="adm-muted">
               {info.data.host} · {info.data.iface} ({info.data.ip}) · {modeText(info.data)}
             </p>
+          )}
+          {info.data?.mode === 'https' && info.data.tls_fingerprint && (
+            <TlsHelp fingerprint={info.data.tls_fingerprint} />
           )}
         </div>
         <div className="adm-header-meta">

@@ -97,6 +97,11 @@ pub struct ShareInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tls: Option<bool>,
+    /// Short certificate fingerprint (`XXXX-XXXX-XXXX-XXXX`) when served over
+    /// HTTPS. Public: the certificate itself is sent to anyone who connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tls_fingerprint: Option<String>,
     /// Optional server capabilities (session required).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

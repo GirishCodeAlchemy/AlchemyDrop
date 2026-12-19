@@ -210,8 +210,14 @@ impl AdminService {
             ServerMode::Http => "http",
             ServerMode::Https => "https",
         };
+        // Under TLS the SPKI pin rides in the fragment too: fragments never
+        // reach the network, so only the people holding the link learn it.
+        let pin = match (info.mode, &info.tls_pin) {
+            (ServerMode::Https, Some(pin)) => format!("&fp={pin}"),
+            _ => String::new(),
+        };
         let url = format!(
-            "{scheme}://{}:{}/s/{}#k={}",
+            "{scheme}://{}:{}/s/{}#k={}{pin}",
             host_for_url(&info.ip),
             info.port,
             share.id.as_str(),
@@ -231,6 +237,7 @@ impl AdminService {
             qr_svg: qr,
             roots: root_summaries(&share),
             expires_at: share.expires_at_ms(),
+            tls_fingerprint: info.tls_fingerprint.clone(),
         };
         self.emit(AdminEvent::ShareCreated {
             share: self.summary(&share),

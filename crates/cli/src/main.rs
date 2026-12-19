@@ -4,17 +4,19 @@
 //! `--ui` can hand the main thread to the native window while the runtime
 //! serves requests on worker threads (required on macOS).
 
+mod cert;
 mod cli;
 mod duration;
 mod error;
 mod fmt;
+mod get;
 mod plain;
 mod share;
 mod tui;
 
 use alchemydrop_core::redact::Redacted;
 use clap::Parser;
-use cli::{CertAction, Cli, Command, ConfigAction, LogFormat, ShareArgs};
+use cli::{Cli, Command, ConfigAction, LogFormat, ShareArgs};
 use error::CliError;
 use share::{Mode, StartParams};
 use std::process::ExitCode;
@@ -75,15 +77,12 @@ fn run(command: Command) -> Result<(), CliError> {
             Mode::Ui,
             false,
         ),
-        Command::Get(_) => Err(CliError::not_yet("`get`", "M6")),
+        Command::Get(args) => {
+            let runtime = build_runtime()?;
+            get::execute(&runtime, args)
+        }
         Command::Doctor => Err(CliError::not_yet("`doctor`", "M7")),
-        Command::Cert { action } => Err(CliError::not_yet(
-            match action {
-                CertAction::Show => "`cert show`",
-                CertAction::Rotate => "`cert rotate`",
-            },
-            "M6",
-        )),
+        Command::Cert { action } => cert::execute(&action),
         Command::Config { action } => Err(CliError::not_yet(
             match action {
                 ConfigAction::Get { .. } => "`config get`",
@@ -96,9 +95,6 @@ fn run(command: Command) -> Result<(), CliError> {
 
 fn run_share(args: ShareArgs) -> Result<(), CliError> {
     // Flags that belong to later phases fail fast, before any networking.
-    if args.tls {
-        return Err(CliError::not_yet("`--tls`", "M6"));
-    }
     if args.max_downloads == Some(0) {
         return Err(CliError::Usage("--max-downloads must be at least 1".into()));
     }

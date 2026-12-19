@@ -26,6 +26,14 @@ pub enum CliError {
     /// An explicitly requested port is busy.
     #[error("port {0} is already in use (choose another with --port, or omit it to auto-select)")]
     PortInUse(u16),
+    /// A failure with a specific exit code (`alchemydrop get`: 5, 6, 7, …).
+    #[error("{message}")]
+    Exit {
+        /// Process exit code.
+        code: u8,
+        /// What to print after `error: `.
+        message: String,
+    },
     /// Anything else.
     #[error("{0:#}")]
     Runtime(#[from] anyhow::Error),
@@ -45,6 +53,7 @@ impl CliError {
             Self::Usage(_) => code::USAGE,
             Self::NoInterface(_) => code::NO_INTERFACE,
             Self::PortInUse(_) => code::PORT_IN_USE,
+            Self::Exit { code, .. } => *code,
             Self::Runtime(_) => code::RUNTIME,
         })
     }

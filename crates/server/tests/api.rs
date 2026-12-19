@@ -58,6 +58,38 @@ async fn session_cookie_attributes() {
 }
 
 #[tokio::test]
+async fn bearer_header_authenticates_like_the_cookie() {
+    let h = Harness::start(Options::default()).await;
+    let cookie = h.login().await;
+    let sid = cookie.split_once('=').unwrap().1.to_string();
+
+    // `alchemydrop get` sends `Authorization: Bearer <session id>`.
+    let bearer = format!("Bearer {sid}");
+    let res = h
+        .get(
+            &h.api("file?path=share/hello.txt"),
+            &[("Authorization", &bearer)],
+        )
+        .await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "hello world");
+    let listing = h.get(&h.api("list"), &[("Authorization", &bearer)]).await;
+    assert_eq!(listing.status, 200);
+
+    // A bad bearer (or one for another share) is as good as none: 404.
+    for bad in ["Bearer nope", "Bearer", "Basic abc", "bearer"] {
+        let res = h.get(&h.api("list"), &[("Authorization", bad)]).await;
+        assert_eq!(res.status, 404, "{bad}");
+        assert_eq!(res.error_code(), "not_found");
+    }
+    // The session must belong to this share.
+    let other = h
+        .get("/api/s/otherxxx/list", &[("Authorization", &bearer)])
+        .await;
+    assert_eq!(other.status, 404);
+}
+
+#[tokio::test]
 async fn data_routes_need_a_session() {
     let h = Harness::start(Options::default()).await;
     for tail in ["list", "stat?path=share", "file?path=share/hello.txt"] {

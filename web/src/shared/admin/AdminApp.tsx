@@ -6,6 +6,7 @@ import { AggregateSpeed } from './AggregateSpeed';
 import type { AdminClient } from './client';
 import { CreateShareForm } from './CreateShareForm';
 import { ShareList } from './ShareList';
+import { TlsHelp } from './TlsHelp';
 import { useAdmin } from './useAdmin';
 
 const CONNECTION_LABEL = {
@@ -59,6 +60,9 @@ function Dashboard({ client }: { client: AdminClient }) {
               {info.data.host} · {info.data.iface} ({info.data.ip}) ·{' '}
               {info.data.mode === 'https' ? 'HTTPS' : 'HTTP, unencrypted on your network'}
             </p>
+          )}
+          {info.data?.mode === 'https' && info.data.tls_fingerprint && (
+            <TlsHelp fingerprint={info.data.tls_fingerprint} />
           )}
         </div>
         <div className="adm-header-meta">

@@ -24,6 +24,13 @@ export function UnlockForm({ message, onSubmit }: UnlockFormProps) {
           <Icon name="lock" /> This share is protected
         </h1>
         <p className="muted">Enter the password the sender gave you.</p>
+        {window.location.protocol === 'https:' && (
+          <p className="muted">
+            This share uses an encrypted connection with a certificate made by the sender. If your
+            browser warned about it, that is expected: ask the sender to read you the fingerprint
+            from their screen and compare it before you continue.
+          </p>
+        )}
         <label className="field">
           <span>Password</span>
           <input

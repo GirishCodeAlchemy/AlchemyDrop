@@ -41,11 +41,8 @@ fn ui_and_browser_are_mutually_exclusive() {
 #[test]
 fn unimplemented_commands_exit_2_with_milestone() {
     for (args, expect) in [
-        (vec!["get", "http://x/s/a#k=b"], "planned in M6"),
         (vec!["doctor"], "planned in M7"),
-        (vec!["cert", "show"], "planned in M6"),
         (vec!["config", "get", "port"], "planned in M7"),
-        (vec!["share", ".", "--tls"], "planned in M6"),
         (vec!["share", ".", "--hash"], "planned in M3"),
     ] {
         let assert = bin().args(&args).assert().code(2);

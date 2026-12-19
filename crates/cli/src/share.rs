@@ -227,27 +227,25 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
         .context("reading the bound LAN address")?;
 
     let host = context::host_name();
+    let shown = display_addr(lan_addr);
+    let tls = if params.net.tls {
+        Some(load_tls(shown.ip(), &host)?)
+    } else {
+        None
+    };
     let ctx = ReceiverContext::new(ReceiverConfig {
         host_name: host.clone(),
-        tls: false,
+        tls: tls.is_some(),
+        tls_fingerprint: tls.as_ref().map(|t| t.short.clone()),
         allowed_hosts: context::allowed_hosts(lan_addr.port(), &host, &local_ips(lan_addr.ip())),
         login_per_minute: params.net.login_rate,
         heartbeat: context::DEFAULT_HEARTBEAT,
         max_transfers: context::DEFAULT_MAX_TRANSFERS,
         stream: StreamConfig::from_env(),
     });
-    let shown = display_addr(lan_addr);
     let admin = AdminService::new(
         Arc::clone(&ctx),
-        ServerInfo {
-            host,
-            iface: iface_label,
-            ip: shown.ip().to_string(),
-            port: shown.port(),
-            mode: ServerMode::Http,
-            tls_fingerprint: None,
-            version: env!("CARGO_PKG_VERSION").to_string(),
-        },
+        server_info(host, iface_label, shown, tls.as_ref()),
     );
     if let Some(path) = &params.access_log {
         admin
@@ -271,11 +269,8 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
         Some(created.id)
     };
 
-    let tasks = vec![tokio::spawn(listen::serve(
-        listener,
-        router::receiver_router(Arc::clone(&ctx)),
-        shutdown.clone(),
-    ))];
+    let lan_task = spawn_lan(listener, Arc::clone(&ctx), shutdown.clone(), tls)?;
+    let tasks = vec![lan_task];
 
     let admin_port = params.net.admin_port.map_or(
         PortRequest::Preferred(DEFAULT_ADMIN_PORT),
@@ -304,6 +299,100 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
         dashboard_url,
         share_id,
     })
+}
+
+#[allow(clippy::unnecessary_wraps)] // fails in a build without the `tls` feature
+fn spawn_lan(
+    listener: tokio::net::TcpListener,
+    ctx: Arc<ReceiverContext>,
+    shutdown: CancellationToken,
+    tls: Option<TlsSetup>,
+) -> Result<tokio::task::JoinHandle<io::Result<()>>, CliError> {
+    let app = router::receiver_router(ctx);
+    Ok(match tls {
+        #[cfg(feature = "tls")]
+        Some(tls) => tokio::spawn(listen::serve_tls(
+            listener,
+            app,
+            shutdown,
+            listen::SocketTuning::from_env(),
+            listen::TlsServe::new(tls.config),
+        )),
+        // `load_tls` already refused this in a build without TLS support.
+        #[cfg(not(feature = "tls"))]
+        Some(_) => return Err(no_tls_support()),
+        None => tokio::spawn(listen::serve(listener, app, shutdown)),
+    })
+}
+
+fn server_info(
+    host: String,
+    iface: String,
+    shown: SocketAddr,
+    tls: Option<&TlsSetup>,
+) -> ServerInfo {
+    ServerInfo {
+        host,
+        iface,
+        ip: shown.ip().to_string(),
+        port: shown.port(),
+        mode: if tls.is_some() {
+            ServerMode::Https
+        } else {
+            ServerMode::Http
+        },
+        tls_fingerprint: tls.map(|t| t.short.clone()),
+        tls_fingerprint_full: tls.map(|t| t.full.clone()),
+        tls_pin: tls.map(|t| t.pin.clone()),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+/// The device identity prepared for a `--tls` share.
+struct TlsSetup {
+    #[cfg(feature = "tls")]
+    config: Arc<alchemydrop_server::rustls::ServerConfig>,
+    /// `XXXX-XXXX-XXXX-XXXX`.
+    short: String,
+    /// Colon-separated SHA-256.
+    full: String,
+    /// SPKI pin, base64url.
+    pin: String,
+}
+
+#[cfg(feature = "tls")]
+fn load_tls(shown: IpAddr, host: &str) -> Result<TlsSetup, CliError> {
+    use alchemydrop_core::tls::{self, IdentityRequest, Store};
+    let store = Store::default_location().map_err(|e| CliError::Runtime(e.into()))?;
+    let lan_ips = local_ips(shown);
+    let identity = store
+        .load_or_create(
+            &IdentityRequest {
+                required_ip: shown,
+                lan_ips: &lan_ips,
+                hostname: host,
+            },
+            std::time::SystemTime::now(),
+        )
+        .map_err(|e| CliError::Runtime(e.into()))?;
+    let config = tls::rustls_server_config(&identity).map_err(|e| CliError::Runtime(e.into()))?;
+    let info = identity.info();
+    Ok(TlsSetup {
+        config,
+        short: info.cert_short(),
+        full: info.cert_sha256_colon(),
+        pin: info.spki_b64url(),
+    })
+}
+
+#[cfg(not(feature = "tls"))]
+fn load_tls(_shown: IpAddr, _host: &str) -> Result<TlsSetup, CliError> {
+    Err(no_tls_support())
+}
+
+#[cfg(not(feature = "tls"))]
+fn no_tls_support() -> CliError {
+    CliError::Usage("this build of alchemydrop was compiled without TLS support (`--tls`)".into())
 }
 
 /// Maps control-API failures onto CLI errors (all runtime errors, exit 1).

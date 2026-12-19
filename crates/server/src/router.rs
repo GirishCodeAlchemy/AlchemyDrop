@@ -131,3 +131,40 @@ async fn harden(req: Request, next: Next) -> Response {
     );
     res
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request as HttpRequest};
+    use tower::ServiceExt;
+
+    /// A handler that tries to enable HSTS must not succeed (AGENTS.md §2.6):
+    /// the header would make the self-signed warning non-bypassable.
+    #[tokio::test]
+    async fn the_hardening_layer_strips_hsts() {
+        let app = Router::new()
+            .route(
+                "/hsts",
+                get(|| async {
+                    (
+                        [(
+                            header::STRICT_TRANSPORT_SECURITY,
+                            "max-age=31536000; includeSubDomains",
+                        )],
+                        "x",
+                    )
+                }),
+            )
+            .layer(middleware::from_fn(harden));
+        let res = app
+            .oneshot(HttpRequest::get("/hsts").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(res
+            .headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .is_none());
+        assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+}

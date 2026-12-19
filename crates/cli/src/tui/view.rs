@@ -30,8 +30,14 @@ pub fn render(frame: &mut Frame, m: &Model) {
     } else {
         Vec::new()
     };
+    // HTTPS adds the fingerprint line and a (wrapping) help line.
+    let tls_rows = if m.info.mode == ServerMode::Https {
+        3
+    } else {
+        0
+    };
     let header_rows = if qr.is_empty() {
-        9
+        9 + tls_rows
     } else {
         u16::try_from(qr.len()).unwrap_or(30) + 2
     };
@@ -81,9 +87,22 @@ fn header_lines(m: &Model) -> Vec<Line<'static>> {
             label("Mode"),
             Span::raw(match m.info.mode {
                 ServerMode::Http => "HTTP (unencrypted on the LAN; use --tls for sensitive files)",
-                ServerMode::Https => "HTTPS (self-signed certificate)",
+                ServerMode::Https => "HTTPS (TLS 1.3, self-signed certificate)",
             }),
         ]));
+        if m.info.mode == ServerMode::Https {
+            if let Some(fp) = &m.info.tls_fingerprint {
+                lines.push(Line::from(vec![
+                    label("Fingerprint"),
+                    Span::styled(fp.clone(), Style::new().fg(ACCENT).bold()),
+                    Span::styled("  (certificate SHA-256)", Style::new().fg(DIM)),
+                ]));
+            }
+            lines.push(Line::from(Span::styled(
+                crate::plain::TLS_HELP,
+                Style::new().fg(DIM),
+            )));
+        }
         if let Some(reason) = m.ended {
             lines.push(Line::from(Span::styled(
                 format!(
@@ -426,6 +445,8 @@ pub(super) mod tests {
             port: 47800,
             mode: ServerMode::Http,
             tls_fingerprint: None,
+            tls_fingerprint_full: None,
+            tls_pin: None,
             version: "0.1.0".into(),
         }
     }
@@ -566,6 +587,27 @@ pub(super) mod tests {
             !text.contains('▀') && !text.contains('▄'),
             "no QR on a small terminal"
         );
+    }
+
+    #[test]
+    fn https_mode_shows_the_fingerprint_and_how_receivers_verify_it() {
+        let mut m = sample();
+        m.info.mode = ServerMode::Https;
+        m.info.tls_fingerprint = Some("A1B2-C3D4-E5F6-0718".into());
+        let text = draw(&m, 110, 34);
+        for needle in [
+            "HTTPS (TLS 1.3, self-signed certificate)",
+            "Fingerprint",
+            "A1B2-C3D4-E5F6-0718",
+            "How receivers verify this",
+            "Receivers (2)",
+            "[q] stop",
+        ] {
+            assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+        }
+        // The plain-HTTP screen has neither.
+        let http = draw(&sample(), 110, 34);
+        assert!(!http.contains("Fingerprint") && !http.contains("How receivers verify"));
     }
 
     #[test]

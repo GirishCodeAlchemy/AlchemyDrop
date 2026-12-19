@@ -223,7 +223,7 @@ impl Default for SocketTuning {
 /// See [`serve_tuned`].
 ///
 /// # Errors
-/// Never fails today; the `io::Result` keeps the signature stable for TLS (M6).
+/// Never fails today; the `io::Result` keeps the signature stable.
 pub async fn serve(
     listener: TcpListener,
     router: Router,
@@ -239,12 +239,108 @@ pub async fn serve(
 /// callers should bound the wait (the CLI allows 5 s).
 ///
 /// # Errors
-/// Never fails today; the `io::Result` keeps the signature stable for TLS (M6).
+/// Never fails today; the `io::Result` keeps the signature stable.
 pub async fn serve_tuned(
     listener: TcpListener,
     router: Router,
     shutdown: CancellationToken,
     tuning: SocketTuning,
+) -> io::Result<()> {
+    serve_inner(listener, router, shutdown, tuning, None).await
+}
+
+/// Longest time a TLS handshake may take.
+#[cfg(feature = "tls")]
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Counters of a TLS listener.
+#[cfg(feature = "tls")]
+#[derive(Debug, Default)]
+pub struct TlsStats {
+    /// Handshakes that completed.
+    pub handshakes: std::sync::atomic::AtomicU64,
+    /// Handshakes that failed or timed out (counted, logged at debug level).
+    pub handshake_failures: std::sync::atomic::AtomicU64,
+}
+
+/// Everything the HTTPS listener needs besides the socket and the router.
+#[cfg(feature = "tls")]
+#[derive(Debug, Clone)]
+pub struct TlsServe {
+    /// rustls configuration (see `alchemydrop_core::tls::rustls_server_config`).
+    pub config: std::sync::Arc<rustls::ServerConfig>,
+    /// Handshake counters.
+    pub stats: std::sync::Arc<TlsStats>,
+    /// Give up on a client that has not finished the handshake by then.
+    pub handshake_timeout: Duration,
+}
+
+#[cfg(feature = "tls")]
+impl TlsServe {
+    /// `config` with fresh counters and the standard [`HANDSHAKE_TIMEOUT`].
+    #[must_use]
+    pub fn new(config: std::sync::Arc<rustls::ServerConfig>) -> Self {
+        Self {
+            config,
+            stats: std::sync::Arc::default(),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
+        }
+    }
+}
+
+/// Serves `router` over **HTTPS only** (TLS 1.3, see
+/// `alchemydrop_core::tls::rustls_server_config`): a `tokio-rustls` acceptor in
+/// front of the same hyper service. Plain HTTP is never answered on this
+/// port; a plaintext request fails the handshake and the connection is closed.
+///
+/// Handshakes time out after `tls.handshake_timeout`. Failures are counted in
+/// `tls.stats` and logged at debug level, so a port scan cannot flood the log.
+///
+/// # Errors
+/// Never fails today; the `io::Result` keeps the signature stable.
+#[cfg(feature = "tls")]
+pub async fn serve_tls(
+    listener: TcpListener,
+    router: Router,
+    shutdown: CancellationToken,
+    tuning: SocketTuning,
+    tls: TlsServe,
+) -> io::Result<()> {
+    let acceptor = TlsAcceptorState {
+        acceptor: tokio_rustls::TlsAcceptor::from(tls.config),
+        stats: tls.stats,
+        handshake_timeout: tls.handshake_timeout,
+    };
+    serve_inner(listener, router, shutdown, tuning, Some(acceptor)).await
+}
+
+#[cfg(feature = "tls")]
+struct TlsAcceptorState {
+    acceptor: tokio_rustls::TlsAcceptor,
+    stats: std::sync::Arc<TlsStats>,
+    handshake_timeout: Duration,
+}
+
+#[cfg(not(feature = "tls"))]
+struct TlsAcceptorState;
+
+fn http_builder(tuning: &SocketTuning) -> http1::Builder {
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT);
+    if let Some(n) = tuning.http_buf {
+        builder.max_buf_size(n);
+    }
+    builder
+}
+
+async fn serve_inner(
+    listener: TcpListener,
+    router: Router,
+    shutdown: CancellationToken,
+    tuning: SocketTuning,
+    tls: Option<TlsAcceptorState>,
 ) -> io::Result<()> {
     let graceful = GracefulShutdown::new();
     loop {
@@ -268,13 +364,45 @@ pub async fn serve_tuned(
                 req.extensions_mut().insert(ConnectInfo(peer));
                 app.clone().oneshot(req)
             }));
-        let mut builder = http1::Builder::new();
-        builder
-            .timer(TokioTimer::new())
-            .header_read_timeout(HEADER_READ_TIMEOUT);
-        if let Some(n) = tuning.http_buf {
-            builder.max_buf_size(n);
+        let builder = http_builder(&tuning);
+        #[cfg(feature = "tls")]
+        if let Some(state) = &tls {
+            let acceptor = state.acceptor.clone();
+            let handshake_timeout = state.handshake_timeout;
+            let stats = std::sync::Arc::clone(&state.stats);
+            let watcher = graceful.watcher();
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                use std::sync::atomic::Ordering::Relaxed;
+                let handshake = tokio::select! {
+                    r = tokio::time::timeout(handshake_timeout, acceptor.accept(stream)) => r,
+                    () = shutdown.cancelled() => return,
+                };
+                let tls_stream = match handshake {
+                    Ok(Ok(s)) => {
+                        stats.handshakes.fetch_add(1, Relaxed);
+                        s
+                    }
+                    Ok(Err(e)) => {
+                        let n = stats.handshake_failures.fetch_add(1, Relaxed) + 1;
+                        tracing::debug!(error = %e, failures = n, "TLS handshake failed");
+                        return;
+                    }
+                    Err(_) => {
+                        let n = stats.handshake_failures.fetch_add(1, Relaxed) + 1;
+                        tracing::debug!(failures = n, "TLS handshake timed out");
+                        return;
+                    }
+                };
+                let connection = builder.serve_connection(TokioIo::new(tls_stream), service);
+                if let Err(e) = watcher.watch(connection).await {
+                    tracing::debug!(error = %e, "connection ended with an error");
+                }
+            });
+            continue;
         }
+        #[cfg(not(feature = "tls"))]
+        let _ = &tls;
         let connection = builder.serve_connection(TokioIo::new(stream), service);
         let connection = graceful.watch(connection);
         tokio::spawn(async move {

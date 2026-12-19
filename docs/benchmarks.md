@@ -23,3 +23,19 @@ Time from "stop" to the last byte of three in-flight downloads (256 MiB sparse f
 | 2026-12-19 | M4 (feat commit) | terminal (`AdminService::stop_share`) | 23.2 | 29.2 |
 | 2026-12-19 | M4 (feat commit) | dashboard (`DELETE /admin/api/shares/:id`) | 21.1 | 25.0 |
 
+## TLS and `get` (M6)
+
+Measured with `cargo xtask bench --tls --tls-gib 4 --no-build`: the release binary serves one sparse file, `alchemydrop get --quiet --parallel 4` downloads it to local disk (really written, then deleted), once over HTTP and once over HTTPS with the pin from the link. Loopback on one machine, so the receiver and the sender compete for the same CPU and the SSD; the CPU and RSS columns are the **sender's**. Run-to-run noise on this box is about 25 percent (three runs: HTTPS at 109 %, 75 % and 95 % of HTTP), so read the ratio as "TLS costs roughly 0 to 25 percent on a fast loopback", not as a precise figure.
+
+| Date | Commit | Hardware | Scenario | Settings | MB/s | Sender CPU % | Sender peak RSS (MiB) |
+|---|---|---|---|---|---:|---:|---:|
+| 2026-12-19 | a6ef5fa + M6 | Apple M4 (10 threads) | get-http, 2 GiB | parallel=4 | 509 | 58 | 47.5 |
+| 2026-12-19 | a6ef5fa + M6 | Apple M4 (10 threads) | get-https, 2 GiB | parallel=4 tls=on | 554 | 77 | 55.2 |
+| 2026-12-19 | a6ef5fa + M6 | Apple M4 (10 threads) | get-http, 4 GiB | parallel=4 | 496 | 57 | 48.5 |
+| 2026-12-19 | a6ef5fa + M6 | Apple M4 (10 threads) | get-https, 4 GiB | parallel=4 tls=on | 374 | 43 | 51.1 |
+| 2026-12-19 | a6ef5fa + M6 | Apple M4 (10 threads) | get-http, 4 GiB | parallel=4 | 377 | 35 | 51.4 |
+| 2026-12-19 | a6ef5fa + M6 | Apple M4 (10 threads) | get-https, 4 GiB | parallel=4 tls=on | 358 | 39 | 50.1 |
+
+TLS handshake plus one `/healthz` request on a fresh connection (rustls client, loopback, release build, `crates/server/tests/tls.rs::second_connection_resumes_the_session`, five runs): full handshake 1.4 to 7.4 ms (median 1.7 ms), resumed 1.1 to 6.4 ms (median 1.4 ms). The first connection is always a full handshake, the second reuses the ticket (asserted by the test). On loopback the handshake is dominated by process noise, so the full-versus-resumed gap is small and not a reliable figure.
+
+Not measured (needs a second machine or a long run): `get` of a 5 GB mixed folder over a real LAN, HTTP versus HTTPS on Wi-Fi, and `get` against a browser download of the same folder. The only large transfer exercised by the test suite is a 3 GiB sparse file (the whole `crates/client/tests/get.rs` file runs in about 9 s in a debug build).

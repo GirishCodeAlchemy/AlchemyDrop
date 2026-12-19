@@ -26,15 +26,14 @@ export interface Gate {
   signedOut: () => void;
 }
 
-/** Reads `#k=<token>` once at load; the fragment itself is stripped after login. */
+/**
+ * Reads the token from the URL fragment: `#k=<token>` or, for HTTPS shares,
+ * `#k=<token>&fp=<pin>`. The `fp` part is for the `get` command and is ignored here.
+ */
 export function readToken(hash: string): string | null {
-  const m = /^#k=(.+)$/.exec(hash);
-  if (!m?.[1]) return null;
-  try {
-    return decodeURIComponent(m[1]);
-  } catch {
-    return null;
-  }
+  const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+  const k = params.get('k');
+  return k ? k : null;
 }
 
 /**

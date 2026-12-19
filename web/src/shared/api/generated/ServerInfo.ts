@@ -26,9 +26,14 @@ port: number,
  */
 mode: ServerMode, 
 /**
- * Certificate fingerprint (set by `--tls` in a later phase).
+ * Short certificate SHA-256 (`XXXX-XXXX-XXXX-XXXX`), set with `--tls`.
+ * Receivers compare it with what their browser shows.
  */
 tls_fingerprint?: string, 
+/**
+ * Full certificate SHA-256 as colon-separated hex, set with `--tls`.
+ */
+tls_fingerprint_full?: string, 
 /**
  * Program version.
  */

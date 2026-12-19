@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
-tls = ["alchemydrop-core/tls"]
+tls = ["alchemydrop-core/tls", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
 alchemydrop-core.workspace = true
@@ -30,6 +30,8 @@ tokio-stream.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }
@@ -37,6 +39,7 @@ tempfile = "3"
 sha2.workspace = true
 tracing-subscriber.workspace = true
 tower.workspace = true
+rustls = { workspace = true, features = ["tls12"] }
 
 [lints]
 workspace = true

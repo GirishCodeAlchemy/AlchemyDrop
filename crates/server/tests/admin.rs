@@ -75,6 +75,7 @@ impl Env {
         let ctx = ReceiverContext::new(ReceiverConfig {
             host_name: "test-host".to_string(),
             tls: false,
+            tls_fingerprint: None,
             allowed_hosts: allowed_hosts(lan.port(), "test-host", &[]),
             login_per_minute: 10_000,
             heartbeat: DEFAULT_HEARTBEAT,
@@ -90,6 +91,8 @@ impl Env {
                 port: lan.port(),
                 mode: ServerMode::Http,
                 tls_fingerprint: None,
+                tls_fingerprint_full: None,
+                tls_pin: None,
                 version: "test".to_string(),
             },
         );

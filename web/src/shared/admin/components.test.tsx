@@ -356,4 +356,27 @@ describe('dashboard', () => {
     client.emit({ type: 'share_created', share: created.summary });
     expect(await screen.findByRole('region', { name: 'Share Project' })).toBeInTheDocument();
   });
+
+  it('shows the certificate fingerprint and how receivers verify it on an HTTPS sender', async () => {
+    const client = fakeClient();
+    client.info = () =>
+      Promise.resolve({
+        host: 'girish-mbp',
+        iface: 'en0',
+        ip: '192.168.1.20',
+        port: 47800,
+        mode: 'https',
+        tls_fingerprint: 'AB12-CD34-EF56-7890',
+        version: '0.1.0',
+      });
+    render(<AdminApp client={client} />);
+    expect(await screen.findByText('AB12-CD34-EF56-7890')).toBeInTheDocument();
+    expect(screen.getByText(/alchemydrop get/)).toBeInTheDocument();
+  });
+
+  it('shows no fingerprint help on a plain HTTP sender', async () => {
+    render(<AdminApp client={fakeClient()} />);
+    await screen.findByText(/unencrypted on your network/);
+    expect(screen.queryByText(/fingerprint/)).toBeNull();
+  });
 });

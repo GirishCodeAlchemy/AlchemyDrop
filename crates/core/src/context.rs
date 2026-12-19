@@ -30,6 +30,9 @@ pub struct ReceiverConfig {
     pub host_name: String,
     /// True when the LAN listener serves HTTPS.
     pub tls: bool,
+    /// Short certificate fingerprint (`XXXX-XXXX-XXXX-XXXX`) shown to receivers
+    /// when `tls` is on.
+    pub tls_fingerprint: Option<String>,
     /// Accepted `Host` header values (lower-case, with port).
     pub allowed_hosts: HashSet<String>,
     /// Simultaneous transfer cap.
@@ -57,6 +60,8 @@ pub struct ReceiverContext {
     pub host_name: String,
     /// True when serving HTTPS.
     pub tls: bool,
+    /// Short certificate fingerprint, when serving HTTPS.
+    pub tls_fingerprint: Option<String>,
     /// Accepted `Host` header values.
     pub allowed_hosts: HashSet<String>,
     /// Streaming tuning.
@@ -109,6 +114,7 @@ impl ReceiverContext {
             transfers: Arc::new(Semaphore::new(cfg.max_transfers.max(1))),
             host_name: cfg.host_name,
             tls: cfg.tls,
+            tls_fingerprint: cfg.tls_fingerprint,
             allowed_hosts: cfg.allowed_hosts,
             stream: cfg.stream,
             heartbeat: cfg.heartbeat,

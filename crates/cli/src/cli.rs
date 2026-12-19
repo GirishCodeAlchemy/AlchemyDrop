@@ -10,7 +10,9 @@ use std::{net::IpAddr, path::PathBuf};
     version,
     about,
     after_help = "Exit codes: 0 ok · 1 runtime error · 2 usage / not implemented · \
-                  3 no usable LAN interface · 4 requested port in use"
+                  3 no usable LAN interface · 4 requested port in use · \
+                  5 `get`: certificate pin mismatch · 6 `get`: link, token or password refused · \
+                  7 `get`: some files failed"
 )]
 pub struct Cli {
     /// Increase log verbosity (-v info, -vv debug, -vvv trace). `RUST_LOG` overrides.
@@ -75,6 +77,9 @@ pub struct NetArgs {
     /// Bind to this exact address instead of auto-selecting an interface.
     #[arg(long, value_name = "IP")]
     pub bind: Option<IpAddr>,
+    /// Serve HTTPS (TLS 1.3) with this computer's self-signed device certificate.
+    #[arg(long)]
+    pub tls: bool,
     /// Login attempts per minute per client IP (test hook for automated browsers).
     #[arg(
         long,
@@ -101,9 +106,6 @@ pub struct ShareArgs {
     #[arg(long, conflicts_with = "ui")]
     pub browser: bool,
 
-    /// Serve over HTTPS with a self-signed certificate.
-    #[arg(long)]
-    pub tls: bool,
     /// Require a password (prompted, never echoed).
     #[arg(long)]
     pub password: bool,
@@ -131,21 +133,49 @@ pub struct ShareArgs {
 
 /// Arguments of `get`.
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)] // independent CLI flags
 pub struct GetArgs {
-    /// Share URL (including the `#k=…` fragment).
+    /// Share link, complete with its `#k=…` (and `&fp=…` for https) part. Quote it.
     pub url: String,
     /// Output directory.
     #[arg(short, long, value_name = "DIR", default_value = ".")]
     pub output: PathBuf,
+    /// Download only this path inside the share (a file or a folder).
+    #[arg(long, value_name = "VPATH", default_value = "")]
+    pub path: String,
     /// Concurrent connections.
     #[arg(long, value_name = "N", default_value_t = 8)]
     pub parallel: u16,
     /// Parallel segments per large file.
     #[arg(long, value_name = "N", default_value_t = 4)]
     pub segments: u16,
-    /// Accept any TLS certificate (dangerous).
+    /// Files at least this large are split into segments (e.g. 64MiB, 1GiB).
+    #[arg(long, value_name = "SIZE", default_value = "64MiB")]
+    pub segment_min: String,
+    /// Skip the SHA-256 check of every finished file.
+    #[arg(long)]
+    pub no_verify: bool,
+    /// Prompt for the share password up front (otherwise asked only if needed).
+    #[arg(long)]
+    pub password: bool,
+    /// Accept any TLS certificate, even without a fingerprint (dangerous).
     #[arg(long)]
     pub insecure_accept_any_cert: bool,
+    /// Show what would be downloaded; write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Print progress as JSON lines on stdout (for scripts).
+    #[arg(long)]
+    pub json: bool,
+    /// Replace existing files that alchemydrop did not download.
+    #[arg(long)]
+    pub overwrite: bool,
+    /// How long to wait for the sender to compute a file's SHA-256 (e.g. 10m).
+    #[arg(long, value_name = "DURATION", default_value = "10m")]
+    pub hash_timeout: String,
+    /// No progress bars and no advice (errors and the summary are still shown).
+    #[arg(short, long)]
+    pub quiet: bool,
 }
 
 /// `cert` actions.
@@ -153,8 +183,12 @@ pub struct GetArgs {
 pub enum CertAction {
     /// Print the device certificate fingerprints.
     Show,
-    /// Generate a new device key and certificate.
-    Rotate,
+    /// Generate a new device key and certificate (old links and browser exceptions stop working).
+    Rotate {
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// `config` actions.

@@ -17,9 +17,25 @@ The server side of every column below (cookie flags, Range/206/416, If-Range, HE
 | Automated: Playwright iPhone 14 emulation (WebKit) | ✅ | ✅ | ✅ | ⬜ | ⬜ | ⬜ | `mobile.spec.ts`: no horizontal scroll, 44 px targets, drawer, card layout. **Emulation only — a real iOS Safari run is still pending** |
 | Server protocol behaviour | 🤖 | 🤖 | 🤖 | 🤖 | 🤖 (Range/If-Range) | 🤖 (Range) | |
 
+## HTTPS (`share --tls`, self-signed certificate)
+
+Server side (TLS 1.3 only, no HTTP on the port, `Secure` cookie, no HSTS, session resumption) is covered by `crates/server/tests/tls.rs` with a rustls client; `alchemydrop get` pinning is covered by `crates/client/tests` and `crates/cli/tests/get.rs`. **No real browser has been tried against the self-signed certificate; every browser cell below is a manual follow-up.**
+
+| Client | Certificate warning shown | Exception can be accepted | Session cookie kept (`Secure`) | Browse | Download | Notes |
+|---|---|---|---|---|---|---|
+| Chrome (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
+| Safari (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | `SameSite=Strict` + `Secure` + a certificate exception: confirm the cookie is kept |
+| Firefox (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
+| iOS Safari | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | Fingerprint comparison needs the certificate details view |
+| Android Chrome | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
+| `alchemydrop get` (macOS, loopback) | n/a | n/a (pinned) | n/a (bearer session) | n/a | 🤖 | `crates/cli/tests/get.rs` |
+| `alchemydrop get` (second machine over Wi-Fi) | n/a | n/a | n/a | n/a | ⬜ | manual: pin from the link, 5 GB folder, Wi-Fi toggle mid-way |
+| rustls test client (TLS 1.3) | 🤖 | n/a | 🤖 | n/a | 🤖 | TLS 1.2 client is rejected |
+
 ## Things to check while filling this in
 - The URL fragment (`#k=…`) is read once and removed with `history.replaceState`; confirm it is gone from the address bar and history.
 - `Set-Cookie: ad_sid_<id>=…; HttpOnly; SameSite=Strict; Path=/` is accepted on `http://192.168.x.x` (non-secure context).
 - Chrome "Resume" after toggling Wi-Fi mid-download (needs the strong `ETag`/`Last-Modified` validators the server sends).
 - Safari does not warn about plain HTTP to a private address; Chrome may show "Not secure".
 - 10 GB download: `shasum -a 256` on both sides matches.
+- With `--tls`: the browser warns about the certificate; the fingerprint shown in the certificate viewer equals the one on the sender's screen (`alchemydrop cert show`).
