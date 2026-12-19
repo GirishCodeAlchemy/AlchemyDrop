@@ -4,8 +4,12 @@
 //! `--ui` can hand the main thread to the native window while the runtime
 //! serves requests on worker threads (required on macOS).
 
+#![forbid(unsafe_code)]
+
 mod cert;
 mod cli;
+mod config;
+mod doctor;
 mod duration;
 mod error;
 mod fmt;
@@ -13,10 +17,11 @@ mod get;
 mod plain;
 mod share;
 mod tui;
+mod version;
 
 use alchemydrop_core::redact::Redacted;
 use clap::Parser;
-use cli::{Cli, Command, ConfigAction, LogFormat, ShareArgs};
+use cli::{Cli, Command, LogFormat, ShareArgs};
 use error::CliError;
 use share::{Mode, StartParams};
 use std::process::ExitCode;
@@ -30,7 +35,10 @@ fn main() -> ExitCode {
     match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            // `Quiet` means the command already explained itself (e.g. `doctor`).
+            if !matches!(e, CliError::Quiet(_)) {
+                eprintln!("error: {e}");
+            }
             e.exit_code()
         }
     }
@@ -64,48 +72,50 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CliError> {
 fn run(command: Command) -> Result<(), CliError> {
     match command {
         Command::Share(args) => run_share(args),
-        Command::Ui(net) => run_mode(
-            StartParams {
-                paths: Vec::new(),
-                net,
-                with_admin: false,
-                password: None,
-                expires_in: None,
-                max_downloads: None,
-                access_log: None,
-            },
-            Mode::Ui,
-            false,
-        ),
+        Command::Ui(mut net) => {
+            config::apply_to_net(&mut net, &config::load()?.config);
+            run_mode(
+                StartParams {
+                    paths: Vec::new(),
+                    net,
+                    with_admin: false,
+                    password: None,
+                    expires_in: None,
+                    max_downloads: None,
+                    access_log: None,
+                    hash: false,
+                },
+                Mode::Ui,
+                false,
+            )
+        }
         Command::Get(args) => {
             let runtime = build_runtime()?;
             get::execute(&runtime, args)
         }
-        Command::Doctor => Err(CliError::not_yet("`doctor`", "M7")),
+        Command::Doctor(args) => {
+            let runtime = build_runtime()?;
+            doctor::execute(&runtime, &args)
+        }
         Command::Cert { action } => cert::execute(&action),
-        Command::Config { action } => Err(CliError::not_yet(
-            match action {
-                ConfigAction::Get { .. } => "`config get`",
-                ConfigAction::Set { .. } => "`config set`",
-            },
-            "M7",
-        )),
+        Command::Config { action } => config::execute(&action),
     }
 }
 
 fn run_share(args: ShareArgs) -> Result<(), CliError> {
-    // Flags that belong to later phases fail fast, before any networking.
+    // Bad flags fail fast, before any networking.
     if args.max_downloads == Some(0) {
         return Err(CliError::Usage("--max-downloads must be at least 1".into()));
     }
-    if args.hash {
-        return Err(CliError::not_yet("`--hash`", "M3"));
-    }
-    let expires_in = args
-        .expire
-        .as_deref()
-        .map(|text| duration::parse(text).map_err(|m| CliError::Usage(format!("--expire: {m}"))))
-        .transpose()?;
+    let loaded = config::load()?;
+    let mut net = args.net;
+    config::apply_to_net(&mut net, &loaded.config);
+    let expires_in = match args.expire.as_deref() {
+        Some(text) => {
+            Some(duration::parse(text).map_err(|m| CliError::Usage(format!("--expire: {m}")))?)
+        }
+        None => config::default_expiry(&loaded.config)?,
+    };
     let password = if args.password {
         Some(Redacted::new(prompt_password()?))
     } else {
@@ -120,12 +130,13 @@ fn run_share(args: ShareArgs) -> Result<(), CliError> {
     };
     let params = StartParams {
         paths: args.paths,
-        net: args.net,
+        net,
         with_admin: mode == Mode::Browser,
         password,
         expires_in,
         max_downloads: args.max_downloads,
         access_log: args.access_log,
+        hash: args.hash,
     };
     run_mode(params, mode, args.no_tui)
 }

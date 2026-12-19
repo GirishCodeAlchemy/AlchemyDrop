@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "ok": false,
+  "build": {
+    "version": "1.0.0",
+    "git_hash": "abc123def",
+    "build_date": "2026-12-19",
+    "features": "gui,tls",
+    "os": "macOS 15.1",
+    "arch": "aarch64"
+  },
+  "checks": [
+    {
+      "id": "interfaces",
+      "title": "Network interfaces",
+      "status": "ok",
+      "summary": "sharing on en0 (192.168.1.20)",
+      "fix": "Several interfaces qualify; use --iface NAME to pick another one.",
+      "details": [
+        "en0 192.168.1.20 (chosen, default route)",
+        "utun3 10.8.0.2 (looks like a VPN)"
+      ]
+    },
+    {
+      "id": "ports",
+      "title": "Ports",
+      "status": "ok",
+      "summary": "47800 and 47801 are free on 192.168.1.20 / 127.0.0.1",
+      "details": [
+        "192.168.1.20:47800 (receiver) is free",
+        "127.0.0.1:47801 (dashboard) is free"
+      ]
+    },
+    {
+      "id": "local_reachability",
+      "title": "Reachable on its own LAN address",
+      "status": "fail",
+      "summary": "connecting to a listener on 192.168.1.20 failed: timed out",
+      "fix": "A local firewall or security tool is probably blocking the connection; allow alchemydrop or pause the filter."
+    },
+    {
+      "id": "firewall",
+      "title": "macOS application firewall",
+      "status": "warn",
+      "summary": "on (stealth mode is on, which does not affect file sharing); macOS asks before a new program accepts connections",
+      "fix": "If you clicked Deny: System Settings > Network > Firewall > Options, set alchemydrop to 'Allow incoming connections'.",
+      "details": [
+        "The first `share` shows 'Do you want the application \"alchemydrop\" to accept incoming network connections?'. Choose Allow.",
+        "The question can come back after an upgrade, because a new binary counts as a new program."
+      ]
+    },
+    {
+      "id": "peer_reachability",
+      "title": "Other devices can reach this computer",
+      "status": "warn",
+      "summary": "nobody connected within 120 s",
+      "fix": "Make sure the other device is on the same Wi-Fi and opened the exact link; if it was, try a wired network or a different Wi-Fi.",
+      "details": [
+        "No other device reached this laptop; the network may use client isolation (common on guest/corporate Wi-Fi). AlchemyDrop cannot work around this; try a wired network or a different Wi-Fi."
+      ]
+    },
+    {
+      "id": "disk_read",
+      "title": "Disk read speed",
+      "status": "ok",
+      "summary": "1000 MB/s sequential read (3.0 GB read in 3.0 s)",
+      "details": [
+        "/data/big.bin"
+      ]
+    },
+    {
+      "id": "tls_identity",
+      "title": "TLS identity (--tls)",
+      "status": "ok",
+      "summary": "certificate present, covers the current address, private permissions",
+      "details": [
+        "stored in /home/u/.config/alchemydrop/identity",
+        "covers: 192.168.1.20, laptop.local",
+        "valid for another 300 day(s)"
+      ]
+    },
+    {
+      "id": "config",
+      "title": "Configuration",
+      "status": "ok",
+      "summary": "no config file (/home/u/.config/alchemydrop/config.toml would be used); built-in defaults apply",
+      "details": [
+        "iface = (default)",
+        "port = 48000"
+      ]
+    },
+    {
+      "id": "versions",
+      "title": "Versions",
+      "status": "ok",
+      "summary": "alchemydrop 1.0.0 (abc123def, 2026-12-19), features: gui,tls, macOS 15.1 aarch64"
+    }
+  ]
+}

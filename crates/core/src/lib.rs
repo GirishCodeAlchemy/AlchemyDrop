@@ -8,6 +8,7 @@
 //! * [`vfs`] — the sandboxed virtual file system (the only way to touch files);
 //! * [`share`] — shares, roots, tokens and passwords;
 //! * [`auth`] — receiver sessions, cookies, login rate limiting;
+//! * [`config`] — the persistent user configuration (`config get|set`);
 //! * [`transfer`] — range parsing, validators and the bounded-memory streamer;
 //! * [`zip_stream`] — streaming ZIP writer with an exact precomputed size;
 //! * [`events`] / [`meter`] — event bus and transfer metering;
@@ -27,6 +28,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod config;
 pub mod context;
 pub mod events;
 pub mod hash;

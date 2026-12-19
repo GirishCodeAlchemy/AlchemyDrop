@@ -812,3 +812,51 @@ async fn stop_all_stops_every_share() {
         assert!(f.ctx.registry.peek(id.as_str()).is_none());
     }
 }
+
+#[tokio::test]
+async fn precompute_hashes_digests_every_shareable_file_and_skips_the_rest() {
+    use crate::{
+        hash::HashKey,
+        vfs::{self, Target},
+    };
+    use sha2::{Digest, Sha256};
+    let f = fixture();
+    fs::create_dir_all(f.root.join("sub")).unwrap();
+    fs::write(f.root.join("sub/b.txt"), b"second file").unwrap();
+    fs::write(f.root.join(".secret"), b"hidden").unwrap();
+    std::os::unix::fs::symlink(f.root.join("a.txt"), f.root.join("link.txt")).unwrap();
+    let created = f.create(request(&f.root)).await;
+    f.admin.precompute_hashes(&created.id).unwrap();
+
+    let share = f.ctx.registry.peek(created.id.as_str()).unwrap();
+    for (vpath, content) in [
+        ("docs/a.txt", &b"hello"[..]),
+        ("docs/sub/b.txt", &b"second file"[..]),
+    ] {
+        let Target::Node(resolved) = vfs::resolve(&share, vpath).unwrap() else {
+            panic!("{vpath} did not resolve");
+        };
+        let (_file, meta) = vfs::open_for_read(&resolved).unwrap();
+        let key = HashKey::of(&meta);
+        let digest = f
+            .ctx
+            .hashes
+            .wait(&key, Duration::from_secs(10))
+            .await
+            .unwrap_or_else(|| panic!("{vpath} was not hashed"));
+        let expected = Sha256::digest(content)
+            .iter()
+            .fold(String::new(), |mut acc, b| {
+                use std::fmt::Write as _;
+                let _ = write!(acc, "{b:02x}");
+                acc
+            });
+        assert_eq!(digest, expected, "{vpath}");
+    }
+    // the hidden file and the symlink are not shareable, so they are never opened
+    assert_eq!(f.ctx.hashes.computations_started(), 2);
+    assert!(f
+        .admin
+        .precompute_hashes(&ShareId::from_text("nope"))
+        .is_err());
+}

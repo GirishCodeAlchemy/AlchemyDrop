@@ -143,9 +143,14 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for Query<T> {
 }
 
 async fn read_json<T: DeserializeOwned>(req: Request) -> Result<T, AdminApiError> {
-    let bytes = axum::body::to_bytes(req.into_body(), MAX_BODY)
+    let bytes = crate::api::read_body(req, MAX_BODY)
         .await
-        .map_err(|_| AdminApiError::BadRequest("request body too large"))?;
+        .map_err(|e| match e {
+            crate::api::BodyError::TooLarge => AdminApiError::BadRequest("request body too large"),
+            crate::api::BodyError::Timeout => {
+                AdminApiError::BadRequest("the request body took too long to arrive")
+            }
+        })?;
     serde_json::from_slice(&bytes).map_err(|_| AdminApiError::BadRequest("invalid JSON body"))
 }
 

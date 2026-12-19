@@ -39,20 +39,6 @@ fn ui_and_browser_are_mutually_exclusive() {
 }
 
 #[test]
-fn unimplemented_commands_exit_2_with_milestone() {
-    for (args, expect) in [
-        (vec!["doctor"], "planned in M7"),
-        (vec!["config", "get", "port"], "planned in M7"),
-        (vec!["share", ".", "--hash"], "planned in M3"),
-    ] {
-        let assert = bin().args(&args).assert().code(2);
-        let err = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
-        assert!(err.contains("is not available yet"), "{args:?}: {err}");
-        assert!(err.contains(expect), "{args:?}: {err}");
-    }
-}
-
-#[test]
 fn nonexistent_path_exits_1() {
     let assert = bin()
         .args([
@@ -612,4 +598,149 @@ fn ui_command_without_paths_also_falls_back() {
     assert_eq!(http_get(&admin, "/admin").0, 200);
     let (code, _) = p.interrupt();
     assert_eq!(code, Some(0));
+}
+
+fn bin_in(config_dir: &std::path::Path) -> Command {
+    let mut c = bin();
+    c.env("ALCHEMYDROP_CONFIG_DIR", config_dir);
+    c
+}
+
+#[test]
+fn version_names_the_build() {
+    let out = bin()
+        .arg("--version")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    // alchemydrop 1.0.0 (<git short hash>, <build date>, features: gui,tls)
+    let re_ok = text.starts_with("alchemydrop 1.0.0 (")
+        && text.contains(", features: ")
+        && text.trim_end().ends_with(')');
+    assert!(re_ok, "{text}");
+    let inner = text
+        .split_once('(')
+        .unwrap()
+        .1
+        .trim_end()
+        .trim_end_matches(')');
+    let parts: Vec<&str> = inner.split(", ").collect();
+    assert_eq!(parts.len(), 3, "{text}");
+    assert!(
+        parts[0] == "unknown" || parts[0].chars().all(|c| c.is_ascii_hexdigit()),
+        "git hash: {text}"
+    );
+    let date: Vec<&str> = parts[1].split('-').collect();
+    assert!(date.len() == 3 && date[0].len() == 4, "date: {text}");
+    assert!(parts[2].starts_with("features: "), "{text}");
+}
+
+#[test]
+fn doctor_json_is_valid_and_the_exit_code_matches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let assert = bin_in(dir.path()).args(["doctor", "--json"]).assert();
+    let out = assert.get_output().clone();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], 1);
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 9);
+    let any_fail = checks.iter().any(|c| c["status"] == "fail");
+    assert_eq!(report["ok"], !any_fail);
+    assert_eq!(out.status.code(), Some(i32::from(any_fail)));
+    // version check agrees with --version
+    let versions = checks.iter().find(|c| c["id"] == "versions").unwrap();
+    assert!(versions["summary"].as_str().unwrap().contains("1.0.0"));
+    // nothing but JSON on stdout
+    assert!(out.stderr.is_empty() || !String::from_utf8_lossy(&out.stderr).contains("error:"));
+}
+
+#[test]
+fn doctor_text_report_is_readable_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = bin_in(dir.path())
+        .arg("doctor")
+        .assert()
+        .get_output()
+        .clone();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("AlchemyDrop doctor"), "{text}");
+    assert!(text.contains("Network interfaces"), "{text}");
+    assert!(text.contains("Versions"), "{text}");
+    // doctor must not even create the config directory's files
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn doctor_reports_a_broken_config_as_a_failure_with_exit_1() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "colour = \"blue\"\n").unwrap();
+    let assert = bin_in(dir.path())
+        .args(["doctor", "--json"])
+        .assert()
+        .code(1);
+    let report: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    let config = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "config")
+        .unwrap();
+    assert_eq!(config["status"], "fail");
+    assert!(config["summary"].as_str().unwrap().contains("colour"));
+}
+
+#[test]
+fn doctor_disk_measures_a_real_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("big.bin");
+    std::fs::write(&file, vec![3u8; 5_000_000]).unwrap();
+    let out = bin_in(dir.path())
+        .args(["doctor", "--json", "--disk"])
+        .arg(&file)
+        .assert()
+        .get_output()
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let disk = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "disk_read")
+        .unwrap();
+    assert!(disk["summary"].as_str().unwrap().contains("MB/s"), "{disk}");
+    // 5 MB ends long before the 64 MiB reliability threshold
+    assert_eq!(disk["status"], "warn");
+}
+
+#[test]
+fn config_set_get_list_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| -> (i32, String) {
+        let out = bin_in(dir.path()).args(args).assert().get_output().clone();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    };
+    assert_eq!(run(&["config", "get", "port"]), (0, "(not set)\n".into()));
+    assert_eq!(run(&["config", "set", "port", "48123"]).0, 0);
+    assert_eq!(run(&["config", "get", "port"]), (0, "48123\n".into()));
+    assert_eq!(run(&["config", "set", "tls", "true"]).0, 0);
+    let (code, list) = run(&["config", "list"]);
+    assert_eq!(code, 0);
+    assert!(list.contains("config.toml"), "{list}");
+    assert!(list.contains("48123"), "{list}");
+    assert!(dir.path().join("config.toml").exists());
+    // invalid input is a usage error and leaves the file alone
+    assert_eq!(run(&["config", "set", "port", "99999"]).0, 2);
+    assert_eq!(run(&["config", "set", "nonsense", "1"]).0, 2);
+    assert_eq!(run(&["config", "set", "expire", "soon"]).0, 2);
+    assert_eq!(run(&["config", "get", "port"]), (0, "48123\n".into()));
+    // clearing
+    assert_eq!(run(&["config", "set", "port", "none"]).0, 0);
+    assert_eq!(run(&["config", "get", "port"]), (0, "(not set)\n".into()));
 }

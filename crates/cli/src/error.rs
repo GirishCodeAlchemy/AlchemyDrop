@@ -6,7 +6,7 @@ use std::process::ExitCode;
 pub mod code {
     /// Generic runtime error.
     pub const RUNTIME: u8 = 1;
-    /// Usage error or feature not implemented yet.
+    /// Usage error.
     pub const USAGE: u8 = 2;
     /// No usable LAN interface.
     pub const NO_INTERFACE: u8 = 3;
@@ -17,7 +17,7 @@ pub mod code {
 /// Everything that can end the process with a non-zero status.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
-    /// Bad usage or a feature planned for a later phase.
+    /// Bad usage.
     #[error("{0}")]
     Usage(String),
     /// Interface selection failed.
@@ -34,26 +34,22 @@ pub enum CliError {
         /// What to print after `error: `.
         message: String,
     },
+    /// The command already printed its own report; only the exit code remains.
+    #[error("exit {0}")]
+    Quiet(u8),
     /// Anything else.
     #[error("{0:#}")]
     Runtime(#[from] anyhow::Error),
 }
 
 impl CliError {
-    /// Builds the standard "not available yet" usage error.
-    pub fn not_yet(feature: &str, milestone: &str) -> Self {
-        Self::Usage(format!(
-            "{feature} is not available yet (planned in {milestone})"
-        ))
-    }
-
     /// Exit code for this error.
     pub fn exit_code(&self) -> ExitCode {
         ExitCode::from(match self {
             Self::Usage(_) => code::USAGE,
             Self::NoInterface(_) => code::NO_INTERFACE,
             Self::PortInUse(_) => code::PORT_IN_USE,
-            Self::Exit { code, .. } => *code,
+            Self::Exit { code, .. } | Self::Quiet(code) => *code,
             Self::Runtime(_) => code::RUNTIME,
         })
     }

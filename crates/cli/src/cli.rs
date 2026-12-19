@@ -1,4 +1,4 @@
-//! Command-line surface (final shape; unimplemented parts are stubs).
+//! Command-line surface.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{net::IpAddr, path::PathBuf};
@@ -7,9 +7,9 @@ use std::{net::IpAddr, path::PathBuf};
 #[derive(Debug, Parser)]
 #[command(
     name = "alchemydrop",
-    version,
+    version = crate::version::LONG,
     about,
-    after_help = "Exit codes: 0 ok · 1 runtime error · 2 usage / not implemented · \
+    after_help = "Exit codes: 0 ok · 1 runtime error · 2 usage error · \
                   3 no usable LAN interface · 4 requested port in use · \
                   5 `get`: certificate pin mismatch · 6 `get`: link, token or password refused · \
                   7 `get`: some files failed"
@@ -46,8 +46,8 @@ pub enum Command {
     Ui(NetArgs),
     /// Download a share from the command line (parallel, resumable).
     Get(GetArgs),
-    /// Diagnose network and environment problems.
-    Doctor,
+    /// Diagnose network and environment problems (changes nothing).
+    Doctor(DoctorArgs),
     /// Manage the TLS device identity.
     Cert {
         /// Action to run.
@@ -78,8 +78,11 @@ pub struct NetArgs {
     #[arg(long, value_name = "IP")]
     pub bind: Option<IpAddr>,
     /// Serve HTTPS (TLS 1.3) with this computer's self-signed device certificate.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_tls")]
     pub tls: bool,
+    /// Serve plain HTTP even if `config set tls true` made HTTPS the default.
+    #[arg(long, conflicts_with = "tls")]
+    pub no_tls: bool,
     /// Login attempts per minute per client IP (test hook for automated browsers).
     #[arg(
         long,
@@ -129,6 +132,24 @@ pub struct ShareArgs {
     /// Network options.
     #[command(flatten)]
     pub net: NetArgs,
+}
+
+/// Arguments of `doctor`.
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Print a machine-readable JSON report instead of text.
+    #[arg(long)]
+    pub json: bool,
+    /// Test whether another device can reach this computer: shows a link and a
+    /// QR code and waits up to 120 s for a different device to open it.
+    #[arg(long)]
+    pub probe: bool,
+    /// Measure how fast this existing file can be read (up to 3 s, streamed).
+    #[arg(long, value_name = "PATH")]
+    pub disk: Option<PathBuf>,
+    /// Interface to check (like `share --iface`).
+    #[arg(long, value_name = "NAME")]
+    pub iface: Option<String>,
 }
 
 /// Arguments of `get`.
@@ -194,16 +215,18 @@ pub enum CertAction {
 /// `config` actions.
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
-    /// Print a configuration value.
+    /// Print a configuration value (`(not set)` when it has none).
     Get {
         /// Key to read.
         key: String,
     },
-    /// Set a configuration value.
+    /// Set a configuration value (an empty value or `none` clears it).
     Set {
         /// Key to write.
         key: String,
         /// New value.
         value: String,
     },
+    /// Print every key with its value and the config file location.
+    List,
 }

@@ -331,6 +331,28 @@ impl AdminService {
         }
     }
 
+    /// Starts the `--hash` pass for a share: every file's SHA-256 is computed
+    /// in the background at low priority, so receivers get digests instantly.
+    /// Must be called inside a Tokio runtime.
+    ///
+    /// # Errors
+    /// [`AdminError::NotFound`] for an unknown share, [`AdminError::Internal`]
+    /// if the thread cannot start.
+    pub fn precompute_hashes(&self, id: &ShareId) -> Result<(), AdminError> {
+        let share = self
+            .inner
+            .ctx
+            .registry
+            .peek(id.as_str())
+            .ok_or(AdminError::NotFound)?;
+        self.inner
+            .ctx
+            .hashes
+            .spawn_precompute(share, tokio::runtime::Handle::current())
+            .map(drop)
+            .map_err(|e| AdminError::Internal(format!("could not start hashing: {e}")))
+    }
+
     /// Stops every share.
     // The seam is async by contract (docs/prompts/M4): front-ends await it, and a
     // remote implementation would really suspend. Today these calls complete inline.

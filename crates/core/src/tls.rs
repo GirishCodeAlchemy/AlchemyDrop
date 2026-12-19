@@ -44,8 +44,7 @@ const BACKDATE: Duration = Duration::from_hours(24);
 /// A certificate expiring within this window is re-issued at startup.
 pub const RENEW_WINDOW: Duration = Duration::from_hours(30 * 24);
 
-/// Environment variable that relocates the config directory (tests, scripts).
-pub const CONFIG_DIR_ENV: &str = "ALCHEMYDROP_CONFIG_DIR";
+pub use crate::config::CONFIG_DIR_ENV;
 
 /// Everything that can go wrong with the device identity.
 #[derive(Debug, thiserror::Error)]
@@ -268,12 +267,8 @@ impl Store {
     /// # Errors
     /// [`TlsError::NoConfigDir`] when the OS reports no config directory.
     pub fn default_location() -> Result<Self, TlsError> {
-        if let Some(base) = std::env::var_os(CONFIG_DIR_ENV).filter(|v| !v.is_empty()) {
-            return Ok(Self::at(PathBuf::from(base).join("identity")));
-        }
-        let dirs =
-            directories::ProjectDirs::from("", "", "alchemydrop").ok_or(TlsError::NoConfigDir)?;
-        Ok(Self::at(dirs.config_dir().join("identity")))
+        let base = crate::config::config_dir().map_err(|_| TlsError::NoConfigDir)?;
+        Ok(Self::at(base.join("identity")))
     }
 
     /// A store in an explicit directory (tests).
@@ -377,7 +372,17 @@ impl Store {
 
     fn prepare_dir(&self) -> Result<(), TlsError> {
         if !self.dir.exists() {
-            fs::create_dir_all(&self.dir)
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                // Created private from the start, so the first run does not warn
+                // about (or briefly allow) a world-readable directory.
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(&self.dir)
                 .map_err(io_err(format!("creating {}", self.dir.display())))?;
         }
         fix_permissions(&self.dir, 0o700)

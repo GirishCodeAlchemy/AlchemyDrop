@@ -39,6 +39,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # `cargo xtask ci` ends with cargo deny, cargo audit and npm audit.
+      - name: Supply-chain tools (cargo-deny, cargo-audit)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+
       - name: Full gate
         run: cargo xtask ci
 
@@ -67,3 +73,69 @@ jobs:
 
       - name: Smoke test
         run: ./target/debug/alchemydrop --help
+
+  shellcheck:
+    name: install.sh (ShellCheck + tests)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: shellcheck scripts/install.sh scripts/test-install.sh
+
+      - name: install.sh against a locally served fake release
+        run: sh scripts/test-install.sh
+
+  # Fuzzing needs a nightly toolchain, so it runs outside the pinned-toolchain gate.
+  # Every push: a 10 second smoke run per target. Pull requests to main: 5 minutes
+  # per target. The corpus is cached between runs; crashes are uploaded and must
+  # become regression unit tests before merging.
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - vfs_resolve
+          - range_header
+          - zip_plan_names
+          - manifest_line_parse
+          - url_fragment_parse
+    env:
+      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && '300' || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            fuzz
+
+      - name: Corpus cache
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz ${{ matrix.target }} for ${{ env.FUZZ_SECONDS }} s
+        run: |
+          mkdir -p "fuzz/corpus/${{ matrix.target }}"
+          if [ -d "fuzz/corpus-seeds/${{ matrix.target }}" ]; then
+            cp -n fuzz/corpus-seeds/${{ matrix.target }}/* "fuzz/corpus/${{ matrix.target }}/" || true
+          fi
+          cargo +nightly fuzz run --fuzz-dir fuzz "${{ matrix.target }}" -- \
+            -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}

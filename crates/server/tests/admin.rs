@@ -7,7 +7,8 @@
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    clippy::case_sensitive_file_extension_comparisons
 )]
 
 mod common;
@@ -29,7 +30,7 @@ use alchemydrop_server::{
     listen::{self, PortRequest},
     router,
 };
-use common::{read_head, request, send, Response};
+use common::{assert_hardened, describe_response, read_head, request, send, Response};
 use std::{
     fs,
     net::SocketAddr,
@@ -1254,5 +1255,163 @@ async fn password_change_signs_receivers_out_only_when_asked() {
     assert_eq!(
         env.receiver_login(&id, &token, Some("three")).await.status,
         204
+    );
+}
+
+/// Header audit of the loopback admin listener: pages, assets, every API route
+/// and every refusal carry the same hardening headers as the receiver.
+#[tokio::test]
+async fn every_admin_route_is_hardened_and_its_headers_are_snapshotted() {
+    let env = Env::start().await;
+    let (id, _token) = env.share(CreateShareRequest::default()).await;
+    let cookie = env.admin_login().await;
+    let mut report = String::new();
+    let mut record = |label: &str, res: &Response| {
+        assert_hardened(label, res);
+        report.push_str(&describe_response(
+            label,
+            res,
+            &[
+                (id.as_str(), "<share>"),
+                (&env.admin_addr.port().to_string(), "<port>"),
+            ],
+        ));
+    };
+
+    // pages and assets
+    record(
+        "GET /healthz",
+        &request(env.admin_addr, "GET", "/healthz", &[], None).await,
+    );
+    let page = request(env.admin_addr, "GET", "/admin", &[], None).await;
+    record("GET /admin", &page);
+    let html = page.text();
+    let asset = html
+        .split('"')
+        .find(|s| s.starts_with("/admin/assets/") && s.ends_with(".js"))
+        .expect("the dashboard references a script")
+        .to_string();
+    record(
+        "GET /admin/assets/<script>",
+        &request(env.admin_addr, "GET", &asset, &[], None).await,
+    );
+    record(
+        "GET /nope (fallback)",
+        &request(env.admin_addr, "GET", "/nope", &[], None).await,
+    );
+
+    // API: refusals first
+    record(
+        "GET info (no cookie)",
+        &env.admin_raw("GET", "/admin/api/info", None, &[]).await,
+    );
+    record(
+        "POST session (bad token)",
+        &env.admin_raw(
+            "POST",
+            "/admin/api/session",
+            Some(r#"{"token":"bad"}"#),
+            &[],
+        )
+        .await,
+    );
+    record(
+        "GET info (wrong Host)",
+        &env.admin_raw(
+            "GET",
+            "/admin/api/info",
+            None,
+            &[("Cookie", &cookie), ("Host", "evil.example")],
+        )
+        .await,
+    );
+    record(
+        "POST shares (cross-site Origin)",
+        &request(
+            env.admin_addr,
+            "POST",
+            "/admin/api/shares",
+            &[
+                ("Cookie", &cookie),
+                ("Origin", "http://evil.example"),
+                ("X-AlchemyDrop-Admin", "1"),
+                ("Content-Type", "application/json"),
+            ],
+            Some(b"{}"),
+        )
+        .await,
+    );
+
+    // API: the routes themselves
+    record(
+        "GET info",
+        &env.api(&cookie, "GET", "/admin/api/info", None).await,
+    );
+    record(
+        "GET shares",
+        &env.api(&cookie, "GET", "/admin/api/shares", None).await,
+    );
+    let body = serde_json::json!({ "paths": [env.root] }).to_string();
+    record(
+        "POST shares",
+        &env.api(&cookie, "POST", "/admin/api/shares", Some(&body))
+            .await,
+    );
+    let share_path = format!("/admin/api/shares/{id}", id = id.as_str());
+    record(
+        "GET share",
+        &env.api(&cookie, "GET", &share_path, None).await,
+    );
+    record(
+        "PATCH share",
+        &env.api(&cookie, "PATCH", &share_path, Some(r#"{"label":"audit"}"#))
+            .await,
+    );
+    record(
+        "GET access-log",
+        &env.api(&cookie, "GET", &format!("{share_path}/access-log"), None)
+            .await,
+    );
+    record(
+        "DELETE session (unknown)",
+        &env.api(&cookie, "DELETE", "/admin/api/sessions/nope", None)
+            .await,
+    );
+    record(
+        "GET fs/suggest",
+        &env.api(&cookie, "GET", "/admin/api/fs/suggest?prefix=Doc", None)
+            .await,
+    );
+    record(
+        "GET unknown api path",
+        &env.api(&cookie, "GET", "/admin/api/unknown", None).await,
+    );
+    let mut stream = TcpStream::connect(env.admin_addr).await.unwrap();
+    send(
+        &mut stream,
+        env.admin_addr,
+        "GET",
+        "/admin/api/events",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    let (head, _) = read_head(&mut stream).await;
+    record("GET events", &head);
+    drop(stream);
+    record(
+        "DELETE share",
+        &env.api(&cookie, "DELETE", &share_path, None).await,
+    );
+
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots/admin-headers.txt");
+    if std::env::var_os("UPDATE_SNAPSHOT").is_some() {
+        fs::write(&path, &report).unwrap();
+    }
+    let committed = fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        report, committed,
+        "admin response headers changed; review the diff and rerun with UPDATE_SNAPSHOT=1"
     );
 }

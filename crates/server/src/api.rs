@@ -11,6 +11,53 @@ use axum::{
 use serde_json::json;
 use std::time::Duration;
 
+/// Time a client gets to deliver a request body (slow-body defence).
+pub const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why [`read_body`] gave up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyError {
+    /// Larger than the limit (declared or actual).
+    TooLarge,
+    /// Too slow, or the connection broke.
+    Timeout,
+}
+
+/// Reads a request body of at most `limit` bytes within [`BODY_TIMEOUT`].
+///
+/// A declared `Content-Length` above the limit is refused without reading
+/// anything.
+///
+/// # Errors
+/// [`BodyError`].
+pub async fn read_body(
+    req: axum::extract::Request,
+    limit: usize,
+) -> Result<bytes::Bytes, BodyError> {
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return Err(BodyError::TooLarge);
+    }
+    match tokio::time::timeout(BODY_TIMEOUT, axum::body::to_bytes(req.into_body(), limit)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(BodyError::TooLarge),
+        Err(_) => Err(BodyError::Timeout),
+    }
+}
+
+impl From<BodyError> for ApiError {
+    fn from(e: BodyError) -> Self {
+        match e {
+            BodyError::TooLarge => Self::PayloadTooLarge,
+            BodyError::Timeout => Self::RequestTimeout,
+        }
+    }
+}
+
 /// Errors returned by the receiver API.
 #[derive(Debug)]
 pub enum ApiError {
@@ -20,6 +67,8 @@ pub enum ApiError {
     BadRequest(&'static str),
     /// 413 `payload_too_large`.
     PayloadTooLarge,
+    /// 408 `request_timeout`: the body did not arrive in time.
+    RequestTimeout,
     /// 401 `password_required`.
     PasswordRequired,
     /// 401 `invalid_password`.
@@ -38,6 +87,8 @@ pub enum ApiError {
     Forbidden,
     /// 421 `misdirected_request` (unexpected `Host`).
     Misdirected,
+    /// 431 `header_too_large`.
+    HeaderTooLarge,
     /// 500 `internal`.
     Internal,
 }
@@ -51,6 +102,11 @@ impl ApiError {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
                 "request body too large",
+            ),
+            Self::RequestTimeout => (
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "the request body took too long to arrive",
             ),
             Self::PasswordRequired => (
                 StatusCode::UNAUTHORIZED,
@@ -89,6 +145,11 @@ impl ApiError {
                 "misdirected_request",
                 "unexpected host",
             ),
+            Self::HeaderTooLarge => (
+                StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                "header_too_large",
+                "request headers too large",
+            ),
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
@@ -126,5 +187,41 @@ impl IntoResponse for ApiError {
             _ => {}
         }
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, extract::Request};
+    use tokio_stream::StreamExt as _;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_never_finishes_times_out() {
+        let stalled = tokio_stream::pending::<Result<bytes::Bytes, std::io::Error>>();
+        let req = Request::new(Body::from_stream(stalled));
+        assert_eq!(read_body(req, 1024).await, Err(BodyError::Timeout));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trickling_body_is_cut_off_at_the_deadline() {
+        let slow = tokio_stream::iter(0..)
+            .map(|_| Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"x")))
+            .throttle(Duration::from_secs(1));
+        let req = Request::new(Body::from_stream(slow));
+        assert_eq!(read_body(req, 1 << 20).await, Err(BodyError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn limits_apply_to_declared_and_actual_sizes() {
+        let declared = Request::builder()
+            .header(header::CONTENT_LENGTH, "5000")
+            .body(Body::from(vec![0u8; 10]))
+            .unwrap();
+        assert_eq!(read_body(declared, 1000).await, Err(BodyError::TooLarge));
+        let actual = Request::new(Body::from(vec![0u8; 5000]));
+        assert_eq!(read_body(actual, 1000).await, Err(BodyError::TooLarge));
+        let fine = Request::new(Body::from(vec![0u8; 900]));
+        assert_eq!(read_body(fine, 1000).await.unwrap().len(), 900);
     }
 }

@@ -14,12 +14,12 @@ tls = [
     "dep:rustls",
     "dep:rcgen",
     "dep:x509-parser",
-    "dep:directories",
     "dep:time",
 ]
 
 [dependencies]
 argon2.workspace = true
+directories.workspace = true
 base64.workspace = true
 bytes.workspace = true
 crc32fast.workspace = true
@@ -36,7 +36,6 @@ subtle.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tokio-util.workspace = true
-directories = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 time = { workspace = true, optional = true, features = ["formatting", "parsing"] }
@@ -44,6 +43,7 @@ x509-parser = { workspace = true, optional = true }
 if-addrs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 unicode-normalization.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true

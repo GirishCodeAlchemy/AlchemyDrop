@@ -7,21 +7,44 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[lib]
+path = "src/lib.rs"
+
 [dependencies]
 libfuzzer-sys = "0.4"
 tempfile = "3"
+tokio-util = "0.7"
 alchemydrop-core = { path = "../crates/core" }
+alchemydrop-client = { path = "../crates/client" }
 
 [workspace]
 
 [[bin]]
-name = "fuzz_resolve"
-path = "fuzz_targets/fuzz_resolve.rs"
+name = "vfs_resolve"
+path = "fuzz_targets/vfs_resolve.rs"
 test = false
 doc = false
 
 [[bin]]
-name = "fuzz_range"
-path = "fuzz_targets/fuzz_range.rs"
+name = "range_header"
+path = "fuzz_targets/range_header.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "zip_plan_names"
+path = "fuzz_targets/zip_plan_names.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "manifest_line_parse"
+path = "fuzz_targets/manifest_line_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "url_fragment_parse"
+path = "fuzz_targets/url_fragment_parse.rs"
 test = false
 doc = false

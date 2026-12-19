@@ -409,6 +409,27 @@ impl Api {
     }
 }
 
+/// Parses one manifest line. Blank lines are `Ok(None)`.
+///
+/// The line comes from the sender, so it is untrusted: this only checks that
+/// it is a well-formed entry (the path is made safe later by
+/// [`crate::sanitize::sanitize_vpath`]).
+///
+/// # Errors
+/// A fatal error for a line that is not a valid entry.
+pub fn parse_manifest_line(line: &[u8]) -> Result<Option<ManifestEntry>, ReqError> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice::<ManifestEntry>(line)
+        .map(Some)
+        .map_err(|e| {
+            ReqError::Fatal(GetError::Runtime(format!(
+                "the sender sent an unreadable manifest line: {e}"
+            )))
+        })
+}
+
 /// Reads NDJSON lines from a streaming response.
 pub struct ManifestReader {
     res: Response,
@@ -427,16 +448,10 @@ impl ManifestReader {
             if let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.buf.drain(..=pos).collect();
                 let line = &line[..line.len() - 1];
-                if line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
+                match parse_manifest_line(line)? {
+                    Some(entry) => return Ok(Some(entry)),
+                    None => continue,
                 }
-                return serde_json::from_slice::<ManifestEntry>(line)
-                    .map(Some)
-                    .map_err(|e| {
-                        ReqError::Fatal(GetError::Runtime(format!(
-                            "the sender sent an unreadable manifest line: {e}"
-                        )))
-                    });
             }
             if self.buf.len() > MAX_MANIFEST_LINE {
                 return Err(ReqError::Fatal(GetError::Runtime(

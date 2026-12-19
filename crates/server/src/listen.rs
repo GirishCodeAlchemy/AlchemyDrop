@@ -136,14 +136,19 @@ pub async fn bind_admin(port: PortRequest) -> Result<TcpListener, ListenError> {
 }
 
 /// Longest time a client may take to send its request headers (slowloris defence).
-const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections served at once on one listener; more are closed immediately.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+/// Most request header fields hyper accepts (it answers 431 beyond that).
+const MAX_HEADER_FIELDS: usize = 64;
 
 /// Per-connection socket and HTTP tuning for bulk transfers.
 ///
 /// Every knob has an environment override so benchmarks can compare settings
 /// without rebuilding (`xtask bench` does exactly that):
 /// `ALCHEMYDROP_SNDBUF` (bytes; `0` or `os` keeps the OS auto-tuning) and
-/// `ALCHEMYDROP_HTTP_BUF` (hyper `max_buf_size` in bytes).
+/// `ALCHEMYDROP_HTTP_BUF` (hyper `max_buf_size` in bytes), and
+/// `ALCHEMYDROP_MAX_CONNECTIONS` (the connection cap, 1-65536).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocketTuning {
     /// `SO_SNDBUF` to request, or `None` to leave it to OS auto-tuning.
@@ -152,6 +157,10 @@ pub struct SocketTuning {
     pub keepalive: Duration,
     /// hyper's per-connection write buffer limit.
     pub http_buf: Option<usize>,
+    /// Connections served at once; the next one is accepted and closed at once.
+    pub max_connections: usize,
+    /// Time a client gets to send a complete request head.
+    pub header_timeout: Duration,
 }
 
 impl SocketTuning {
@@ -160,15 +169,38 @@ impl SocketTuning {
         send_buffer: None,
         keepalive: Duration::from_secs(30),
         http_buf: None,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        header_timeout: HEADER_READ_TIMEOUT,
     };
 
     /// Defaults with the environment overrides applied.
     #[must_use]
     pub fn from_env() -> Self {
-        Self::from_values(
+        let mut t = Self::from_values(
             std::env::var("ALCHEMYDROP_SNDBUF").ok().as_deref(),
             std::env::var("ALCHEMYDROP_HTTP_BUF").ok().as_deref(),
-        )
+        );
+        if let Some(n) = std::env::var("ALCHEMYDROP_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            t.max_connections = n.clamp(1, 65_536);
+        }
+        t
+    }
+
+    /// The same tuning with another connection cap (at least 1).
+    #[must_use]
+    pub fn with_max_connections(mut self, n: usize) -> Self {
+        self.max_connections = n.max(1);
+        self
+    }
+
+    /// The same tuning with another request-head timeout.
+    #[must_use]
+    pub fn with_header_timeout(mut self, timeout: Duration) -> Self {
+        self.header_timeout = timeout;
+        self
     }
 
     /// [`from_env`](Self::from_env) with the raw values passed in.
@@ -328,7 +360,8 @@ fn http_builder(tuning: &SocketTuning) -> http1::Builder {
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_READ_TIMEOUT);
+        .header_read_timeout(tuning.header_timeout)
+        .max_headers(MAX_HEADER_FIELDS);
     if let Some(n) = tuning.http_buf {
         builder.max_buf_size(n);
     }
@@ -343,6 +376,8 @@ async fn serve_inner(
     tls: Option<TlsAcceptorState>,
 ) -> io::Result<()> {
     let graceful = GracefulShutdown::new();
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(tuning.max_connections.max(1)));
+    let mut last_refusal_log: Option<std::time::Instant> = None;
     loop {
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -355,6 +390,19 @@ async fn serve_inner(
                 }
             },
             () = shutdown.cancelled() => break,
+        };
+        // Connection cap: a full house closes the newcomer at once instead of
+        // queueing it, so a flood cannot exhaust file descriptors or memory.
+        let Ok(slot) = std::sync::Arc::clone(&slots).try_acquire_owned() else {
+            drop(stream);
+            if last_refusal_log.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+                last_refusal_log = Some(std::time::Instant::now());
+                tracing::warn!(
+                    limit = tuning.max_connections,
+                    "connection limit reached; closing new connections until others finish"
+                );
+            }
+            continue;
         };
         tuning.apply(&stream);
 
@@ -374,6 +422,7 @@ async fn serve_inner(
             let shutdown = shutdown.clone();
             tokio::spawn(async move {
                 use std::sync::atomic::Ordering::Relaxed;
+                let _slot = slot; // released when the connection ends
                 let handshake = tokio::select! {
                     r = tokio::time::timeout(handshake_timeout, acceptor.accept(stream)) => r,
                     () = shutdown.cancelled() => return,
@@ -406,6 +455,7 @@ async fn serve_inner(
         let connection = builder.serve_connection(TokioIo::new(stream), service);
         let connection = graceful.watch(connection);
         tokio::spawn(async move {
+            let _slot = slot; // released when the connection ends
             if let Err(e) = connection.await {
                 tracing::debug!(error = %e, "connection ended with an error");
             }

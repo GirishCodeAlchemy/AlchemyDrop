@@ -1,0 +1,145 @@
+# Release pipeline: pushing a tag `v*` builds, checksums and publishes a GitHub Release.
+#
+# * macOS: aarch64 + x86_64 builds -> `lipo` universal -> strip -> ad-hoc codesign
+#   (`codesign -s -`, NOT a Developer ID signature and NOT notarized) -> tar.gz.
+# * Linux / Windows rows (M8 / M9) plug into the `build` matrix; add their archive
+#   name to the `Checksums` step pattern.
+# * No secrets are used. Publishing uses the workflow's own GITHUB_TOKEN.
+#
+# Tags containing a `-` (for example v1.0.0-rc.1) are published as pre-releases.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: macos
+            os: macos-14
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          # - name: linux     # M8
+          #   os: ubuntu-22.04
+          #   targets: x86_64-unknown-linux-gnu
+          # - name: windows   # M9
+          #   os: windows-2022
+          #   targets: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the workspace version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          workspace="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "${version%%-*}" != "$workspace" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $workspace" >&2
+            exit 1
+          fi
+
+      - name: Rust toolchain (from rust-toolchain.toml) and targets
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          for t in ${{ matrix.targets }}; do rustup target add "$t"; done
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Web assets
+        run: cargo xtask web
+
+      - name: Build every target
+        shell: bash
+        run: |
+          # reproducible build date: the commit time of the tag
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          for t in ${{ matrix.targets }}; do cargo xtask dist --target "$t"; done
+
+      - name: Package (macOS universal, strip, ad-hoc sign)
+        if: matrix.name == 'macos'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="alchemydrop-${version}-macos-universal"
+          mkdir -p "dist/$name"
+          lipo -create \
+            -output "dist/$name/alchemydrop" \
+            target/dist/alchemydrop-aarch64-apple-darwin \
+            target/dist/alchemydrop-x86_64-apple-darwin
+          lipo -info "dist/$name/alchemydrop"
+          strip "dist/$name/alchemydrop"
+          codesign -s - --force "dist/$name/alchemydrop"
+          codesign --verify --verbose "dist/$name/alchemydrop"
+          cp README.md LICENSE "dist/$name/"
+          # smoke test on the runner's own architecture
+          "dist/$name/alchemydrop" --version
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.name }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum alchemydrop-*.tar.gz | tee SHA256SUMS
+          # the installer is published next to the archives
+          cp ../scripts/install.sh install.sh
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          base="${version%%-*}"
+          awk -v v="$base" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \\[/ { exit }
+            on { print }
+          ' CHANGELOG.md >notes.md
+          if [ ! -s notes.md ]; then
+            echo "no CHANGELOG.md section for $base" >&2
+            exit 1
+          fi
+          cat notes.md
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS dist/install.sh \
+            --title "AlchemyDrop $GITHUB_REF_NAME" --notes-file notes.md $flags

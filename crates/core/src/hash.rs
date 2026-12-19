@@ -277,6 +277,52 @@ impl HashService {
         result
     }
 
+    /// The `--hash` startup pass: hashes every shareable file of `share` on one
+    /// low-priority background thread (it shares the worker limit and the cache
+    /// with on-demand requests, so receivers asking for a digest are never
+    /// starved). Stops when the share is stopped. The thread returns how many
+    /// files it hashed.
+    ///
+    /// # Errors
+    /// If the thread cannot be spawned.
+    pub fn spawn_precompute(
+        self: &Arc<Self>,
+        share: Arc<crate::share::Share>,
+        rt: tokio::runtime::Handle,
+    ) -> io::Result<std::thread::JoinHandle<u64>> {
+        use crate::vfs::{self, walk::Walker, EntryKind, Target};
+        let svc = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("alchemydrop-prehash".to_string())
+            .spawn(move || {
+                let Ok(walker) = Walker::new(&share, "") else {
+                    return 0;
+                };
+                let mut hashed = 0u64;
+                for item in walker {
+                    if share.cancel.is_cancelled() {
+                        break;
+                    }
+                    if item.kind != EntryKind::File {
+                        continue;
+                    }
+                    let Ok(Target::Node(resolved)) = vfs::resolve(&share, &item.vpath) else {
+                        continue;
+                    };
+                    let Ok((file, meta)) = vfs::open_for_read(&resolved) else {
+                        continue;
+                    };
+                    if svc
+                        .hash_blocking(&rt, &file, HashKey::of(&meta), &share.cancel)
+                        .is_some()
+                    {
+                        hashed += 1;
+                    }
+                }
+                hashed
+            })
+    }
+
     /// Waits until `key` is no longer being computed (test helper and polling
     /// aid for callers that need the result).
     pub async fn wait(&self, key: &HashKey, timeout: Duration) -> Option<String> {

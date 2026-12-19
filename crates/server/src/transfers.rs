@@ -49,9 +49,7 @@ pub async fn create_zip(
     if share.downloads_exhausted() {
         return Err(ApiError::NotFound);
     }
-    let bytes = axum::body::to_bytes(req.into_body(), MAX_ZIP_BODY)
-        .await
-        .map_err(|_| ApiError::PayloadTooLarge)?;
+    let bytes = crate::api::read_body(req, MAX_ZIP_BODY).await?;
     let body: ZipRequest =
         serde_json::from_slice(&bytes).map_err(|_| ApiError::BadRequest("invalid JSON body"))?;
 

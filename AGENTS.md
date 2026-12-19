@@ -45,6 +45,7 @@ docs            PROGRESS.md, prompts/, adr/, benchmarks.md, compat.md, user guid
   #    cargo test --workspace --all-features
   #    cargo build -p alchemydrop-cli --no-default-features --features tls   # headless build compiles
   #    cargo xtask gen-types --check                                           # TS types in sync with Rust DTOs
+  #    cargo deny check && cargo audit && npm --prefix web audit --omit=dev --audit-level=high   # supply chain (cargo install --locked cargo-deny cargo-audit)
   ```
 - Run locally: `cargo xtask web && cargo run -p alchemydrop-cli -- share ./some-folder`
 

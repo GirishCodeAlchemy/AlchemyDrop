@@ -17,6 +17,15 @@ The server side of every column below (cookie flags, Range/206/416, If-Range, HE
 | Automated: Playwright iPhone 14 emulation (WebKit) | ✅ | ✅ | ✅ | ⬜ | ⬜ | ⬜ | `mobile.spec.ts`: no horizontal scroll, 44 px targets, drawer, card layout. **Emulation only — a real iOS Safari run is still pending** |
 | Server protocol behaviour | 🤖 | 🤖 | 🤖 | 🤖 | 🤖 (Range/If-Range) | 🤖 (Range) | |
 
+## Status for v1.0
+
+**Not all rows could be filled for v1.0.** The M7 phase was done without access to real browsers or a phone, so every
+manual cell above (and in the HTTPS table) is still unticked; the automated rows (server protocol, Playwright
+Chromium/WebKit/iPhone emulation, rustls client, `alchemydrop get`) are current. Filling the manual cells is a
+release-checklist item, not something the automated gate can do: follow the "Things to check" list at the end of
+this file in Chrome, Safari, Firefox, iOS Safari and Android Chrome, then tick the cells and note anything that
+differs. `docs/PROGRESS.md` lists this as an open v1.0 follow-up.
+
 ## HTTPS (`share --tls`, self-signed certificate)
 
 Server side (TLS 1.3 only, no HTTP on the port, `Secure` cookie, no HSTS, session resumption) is covered by `crates/server/tests/tls.rs` with a rustls client; `alchemydrop get` pinning is covered by `crates/client/tests` and `crates/cli/tests/get.rs`. **No real browser has been tried against the self-signed certificate; every browser cell below is a manual follow-up.**

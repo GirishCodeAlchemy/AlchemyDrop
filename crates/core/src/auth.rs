@@ -25,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 pub const SESSION_IDLE_TTL: Duration = Duration::from_hours(12);
 /// Login attempts allowed per IP per minute.
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 5;
+/// Most receiver sessions open on one share at the same time.
+pub const MAX_SESSIONS_PER_SHARE: usize = 64;
 
 /// Why a session ended before it idled out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +126,9 @@ impl Sessions {
     /// Opens a session for `share_id` bound to `ip`. `share_cancel` is the
     /// share's token; the session gets a child token of it.
     ///
+    /// This does not enforce [`MAX_SESSIONS_PER_SHARE`]; receivers go through
+    /// [`try_create`](Self::try_create).
+    ///
     /// # Panics
     /// If the lock is poisoned by a panic in another thread.
     #[allow(clippy::expect_used)]
@@ -134,8 +139,50 @@ impl Sessions {
         user_agent: &str,
         share_cancel: &CancellationToken,
     ) -> Session {
+        let session = Self::new_session(share_id, ip, user_agent, share_cancel);
+        self.map
+            .lock()
+            .expect("session store lock poisoned")
+            .insert(session.id.clone(), session.clone());
+        session
+    }
+
+    /// Like [`create`](Self::create), but refuses (`None`) when the share
+    /// already has `cap` open sessions. Sessions idle longer than
+    /// [`SESSION_IDLE_TTL`] are dropped first, so a cap reached by abandoned
+    /// sessions frees itself.
+    ///
+    /// # Panics
+    /// If the lock is poisoned by a panic in another thread.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn try_create(
+        &self,
+        share_id: &str,
+        ip: IpAddr,
+        user_agent: &str,
+        share_cancel: &CancellationToken,
+        cap: usize,
+    ) -> Option<Session> {
+        let mut map = self.map.lock().expect("session store lock poisoned");
         let now = Instant::now();
-        let session = Session {
+        map.retain(|_, s| now.duration_since(s.last_seen) <= SESSION_IDLE_TTL);
+        if map.values().filter(|s| s.share_id == share_id).count() >= cap {
+            return None;
+        }
+        let session = Self::new_session(share_id, ip, user_agent, share_cancel);
+        map.insert(session.id.clone(), session.clone());
+        Some(session)
+    }
+
+    fn new_session(
+        share_id: &str,
+        ip: IpAddr,
+        user_agent: &str,
+        share_cancel: &CancellationToken,
+    ) -> Session {
+        let now = Instant::now();
+        Session {
             id: util::random_token_128(),
             share_id: share_id.to_string(),
             ip: canonical_ip(ip),
@@ -146,12 +193,7 @@ impl Sessions {
             cancel: share_cancel.child_token(),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             end: Arc::new(OnceLock::new()),
-        };
-        self.map
-            .lock()
-            .expect("session store lock poisoned")
-            .insert(session.id.clone(), session.clone());
-        session
+        }
     }
 
     /// Returns the session if `id` belongs to `share_id`, was opened from
@@ -521,6 +563,31 @@ mod tests {
         assert!(store.kick(&a.id).is_none(), "already gone");
         share.cancel();
         assert!(b.cancel.is_cancelled(), "share stop reaches every session");
+    }
+
+    #[test]
+    fn the_session_cap_is_per_share_and_frees_up_when_sessions_end() {
+        let store = Sessions::new();
+        let root = CancellationToken::new();
+        let a = ip("192.168.1.5");
+        let mut open = Vec::new();
+        for _ in 0..3 {
+            open.push(
+                store
+                    .try_create("a", a, "UA", &root, 3)
+                    .expect("under the cap"),
+            );
+        }
+        assert!(
+            store.try_create("a", a, "UA", &root, 3).is_none(),
+            "cap reached"
+        );
+        // another share is unaffected
+        assert!(store.try_create("b", a, "UA", &root, 3).is_some());
+        // ending a session makes room again
+        store.kick(&open[0].id);
+        assert!(store.try_create("a", a, "UA", &root, 3).is_some());
+        assert!(store.try_create("a", a, "UA", &root, 3).is_none());
     }
 
     #[test]

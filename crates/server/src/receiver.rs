@@ -6,7 +6,7 @@ use crate::{
 };
 use alchemydrop_core::{
     admin::access_log::{AccessAction, AccessLogEntry, AccessOutcome},
-    auth::{self, Session},
+    auth::{self, Session, MAX_SESSIONS_PER_SHARE},
     context::{ReceiverContext, TransferSpec},
     events::{Event, TransferKind},
     meter::MeterStream,
@@ -120,9 +120,7 @@ pub async fn session(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let bytes = axum::body::to_bytes(req.into_body(), MAX_JSON_BODY)
-        .await
-        .map_err(|_| ApiError::PayloadTooLarge)?;
+    let bytes = crate::api::read_body(req, MAX_JSON_BODY).await?;
     let body: SessionRequest =
         serde_json::from_slice(&bytes).map_err(|_| ApiError::BadRequest("invalid JSON body"))?;
 
@@ -152,9 +150,16 @@ pub async fn session(
         }
     }
 
-    let session = ctx
-        .sessions
-        .create(&share_id, addr.ip(), &user_agent, &share.cancel);
+    let Some(session) = ctx.sessions.try_create(
+        &share_id,
+        addr.ip(),
+        &user_agent,
+        &share.cancel,
+        MAX_SESSIONS_PER_SHARE,
+    ) else {
+        tracing::warn!("a share reached its session limit; refusing a new session");
+        return Err(ApiError::Busy);
+    };
     ctx.access_log.record(
         &share_id,
         AccessLogEntry::new(

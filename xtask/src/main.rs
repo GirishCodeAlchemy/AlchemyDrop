@@ -4,8 +4,9 @@
 //! * `ci` — the full local gate (must pass before a phase is done)
 //! * `gen-types [--check]` — export TypeScript types from the Rust DTOs
 //! * `bench` — loopback / LAN throughput and memory harness
-//! * `dist` — release build of the single `alchemydrop` binary into `target/dist/`
+//! * `dist [--target <triple>]` — release build of the single `alchemydrop` binary into `target/dist/`
 
+#![forbid(unsafe_code)]
 // Build tooling: the served-file read ban (AGENTS.md §2.1) applies to core/server/client only.
 #![allow(clippy::disallowed_methods, clippy::cast_precision_loss)]
 
@@ -40,7 +41,12 @@ enum Cmd {
         check: bool,
     },
     /// Build the release binary into target/dist/.
-    Dist,
+    Dist {
+        /// Rust target triple to cross-build, e.g. `aarch64-apple-darwin`.
+        /// The binary lands in `target/dist/alchemydrop-<triple>`.
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// Throughput, CPU and memory benchmarks (loopback, LAN, memory test).
     Bench(bench::BenchArgs),
 }
@@ -50,7 +56,7 @@ fn main() -> Result<()> {
         Cmd::Web => web(),
         Cmd::Ci => ci(),
         Cmd::GenTypes { check } => gen_types(check),
-        Cmd::Dist => dist(),
+        Cmd::Dist { target } => dist(target.as_deref()),
         Cmd::Bench(args) => bench::run(&args),
     }
 }
@@ -95,18 +101,18 @@ fn web() -> Result<()> {
 }
 
 fn ci() -> Result<()> {
-    step("1/6 rustfmt");
+    step("1/7 rustfmt");
     cargo(&["fmt", "--all", "--check"])?;
 
     // The Rust crates embed web/dist at compile time, so build the web app first.
-    step("2/6 web: install, lint, typecheck, test, build");
+    step("2/7 web: install, lint, typecheck, test, build");
     npm(&["ci", "--no-audit", "--no-fund"])?;
     npm(&["run", "lint"])?;
     npm(&["run", "typecheck"])?;
     npm(&["run", "test"])?;
     npm(&["run", "build"])?;
 
-    step("3/6 clippy");
+    step("3/7 clippy");
     cargo(&[
         "clippy",
         "--workspace",
@@ -117,10 +123,10 @@ fn ci() -> Result<()> {
         "warnings",
     ])?;
 
-    step("4/6 tests");
+    step("4/7 tests");
     cargo(&["test", "--workspace", "--all-features"])?;
 
-    step("5/6 headless build (no GUI / WebKit dependency) and GUI dependency audit");
+    step("5/7 headless build (no GUI / WebKit dependency) and GUI dependency audit");
     cargo(&[
         "build",
         "-p",
@@ -132,11 +138,33 @@ fn ci() -> Result<()> {
     check_headless_has_no_gui()?;
     check_gui_dependencies()?;
 
-    step("6/6 generated TypeScript types are in sync");
+    step("6/7 generated TypeScript types are in sync");
     gen_types(true)?;
+
+    step("7/7 supply chain: cargo deny, cargo audit, npm audit");
+    supply_chain()?;
 
     println!("\n✅ cargo xtask ci passed");
     Ok(())
+}
+
+/// Dependency policy and advisory checks. The tools are installed with
+/// `cargo install --locked cargo-deny cargo-audit`; a missing tool fails the
+/// gate rather than silently skipping a security check.
+fn supply_chain() -> Result<()> {
+    for (sub, tool) in [("deny", "cargo-deny"), ("audit", "cargo-audit")] {
+        let present = Command::new(cargo_bin())
+            .args([sub, "--version"])
+            .current_dir(root())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !present {
+            bail!("`{tool}` is not installed; run `cargo install --locked {tool}`");
+        }
+    }
+    cargo(&["deny", "check"])?;
+    cargo(&["audit"])?;
+    npm(&["audit", "--omit=dev", "--audit-level=high"])
 }
 
 fn step(name: &str) {
@@ -312,13 +340,42 @@ fn gen_types(check: bool) -> Result<()> {
     Ok(())
 }
 
-fn dist() -> Result<()> {
-    cargo(&["build", "--release", "-p", "alchemydrop-cli"])?;
-    let target = root().join("target/release/alchemydrop");
+fn dist(target: Option<&str>) -> Result<()> {
     let out_dir = root().join("target/dist");
     fs::create_dir_all(&out_dir)?;
-    let dest = out_dir.join("alchemydrop");
-    fs::copy(&target, &dest).with_context(|| format!("copying {}", target.display()))?;
+    let (built, dest) = if let Some(triple) = target {
+        if triple.is_empty()
+            || !triple
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            bail!("invalid target triple `{triple}`");
+        }
+        cargo(&[
+            "build",
+            "--release",
+            "-p",
+            "alchemydrop-cli",
+            "--target",
+            triple,
+        ])?;
+        let exe = if triple.contains("windows") {
+            "alchemydrop.exe"
+        } else {
+            "alchemydrop"
+        };
+        (
+            root().join("target").join(triple).join("release").join(exe),
+            out_dir.join(format!("alchemydrop-{triple}")),
+        )
+    } else {
+        cargo(&["build", "--release", "-p", "alchemydrop-cli"])?;
+        (
+            root().join("target/release/alchemydrop"),
+            out_dir.join("alchemydrop"),
+        )
+    };
+    fs::copy(&built, &dest).with_context(|| format!("copying {}", built.display()))?;
     let size = fs::metadata(&dest)?.len();
     println!(
         "\nbinary: {} ({:.1} MB)",

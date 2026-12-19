@@ -1,84 +1,135 @@
 # AlchemyDrop
 
-Share files over the LAN. One laptop runs `alchemydrop share <paths>`; anyone on the same
-Wi-Fi opens the printed URL in a browser, browses, selects and downloads. Nothing is installed
-on the receiving computer and nothing leaves the local network.
+Share files over the LAN. One laptop runs `alchemydrop share <folder>`; anyone on the same Wi-Fi opens the
+printed link in a browser (or runs `alchemydrop get`), browses, selects and downloads. Nothing is installed on the
+receiving computer and nothing leaves the local network: no cloud, no account, no telemetry, no update checks.
 
-> Internal tool. Status: **M4** — sharing, browsing, ZIP, transfer metering, the terminal UI and
-> the browser dashboard work; the native window (M5), `--tls` and `get` (M6) are still to come. See [`plan.md`](plan.md) for the architecture,
-> [`docs/prompts/`](docs/prompts/README.md) for the phase plan and
-> [`docs/PROGRESS.md`](docs/PROGRESS.md) for current status.
+> Internal tool, version 1.0.0 (macOS). See [`CHANGELOG.md`](CHANGELOG.md) for what is in it,
+> [`docs/PROGRESS.md`](docs/PROGRESS.md) for what has and has not been verified yet, and
+> [`plan.md`](plan.md) / [`docs/architecture.md`](docs/architecture.md) for the design.
 
-## Quickstart (development)
+## Install (macOS)
 
-Prerequisites: Rust (pinned by `rust-toolchain.toml`, install via [rustup](https://rustup.rs)),
-Node 24, and on Linux the Tauri build packages
-(`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`).
-
-```bash
-cargo xtask web                                    # install npm deps + build the web bundles
-cargo run -p alchemydrop-cli -- share ./some-folder           # terminal mode
-cargo run -p alchemydrop-cli -- share ./some-folder --browser # + local dashboard in your browser
-cargo run -p alchemydrop-cli -- share ./some-folder --ui      # native window
+```sh
+ALCHEMYDROP_RELEASE_BASE=https://<your-github-host>/<org>/alchemydrop/releases \
+  sh -c "$(curl -fsSL "$ALCHEMYDROP_RELEASE_BASE/latest/download/install.sh")"
+alchemydrop --version
+alchemydrop doctor
 ```
 
-> **Walmart laptops:** public npm tarballs are blocked by the proxy. Point npm at the internal
-> mirror for the shell session: `export NPM_CONFIG_REGISTRY=https://npm.ci.artifacts.walmart.com/artifactory/api/npm/npme-npm`
-> (the committed lockfile uses standard `registry.npmjs.org` URLs; npm rewrites the host automatically).
+`scripts/install.sh` downloads the universal tarball and `SHA256SUMS` for the release, **verifies the checksum**,
+installs to `~/.local/bin` (change with `PREFIX=...`), and removes the quarantine flag. It needs no `sudo`. For a
+private repository export `GITHUB_TOKEN` first. `--version 1.0.0` picks a release, `--uninstall` removes the binary.
+The binary is ad-hoc signed only (not notarized): if you download the tarball in a browser instead,
+run `xattr -d com.apple.quarantine alchemydrop` once. Details and manual install: [user guide, share](docs/user-guide/share.md).
+
+## 30-second quickstart
+
+```sh
+alchemydrop share ~/Documents/project
+```
+
+The terminal shows a link and a QR code, for example `http://192.168.1.20:47800/s/Xk3d9QaP#k=...`. Open it on any
+device on the same network. That's it. Press `q` to stop sharing.
+
+## Three ways to run the sender
+
+| Mode | Start with | What you get |
+|---|---|---|
+| Terminal | `alchemydrop share <paths...>` | Live screen: link, QR code, receivers, transfers with speed and ETA |
+| Browser dashboard | `--browser` (or press `b`) | A page on `127.0.0.1` (this computer only) to manage the share |
+| Native window | `--ui` or `alchemydrop ui` | Drag folders in, copy the link, watch receivers; falls back to the dashboard without a display |
+
+Useful options: `--password` (prompted, never echoed) · `--expire 2h` · `--max-downloads N` · `--tls` (encrypted) ·
+`--hash` (pre-compute SHA-256) · `--iface en0` · `--access-log FILE`. Defaults can be stored with
+`alchemydrop config set iface en0` (also `port`, `admin_port`, `tls`, `expire`). Full guide: [docs/user-guide/share.md](docs/user-guide/share.md).
+
+## Receiving
+
+* **Browser (nothing to install):** open the link, browse, preview, search, select, download a file or a ZIP of a
+  selection. See [docs/user-guide/receive-browser.md](docs/user-guide/receive-browser.md).
+* **Command line, for big transfers:** `alchemydrop get '<link>' -o ~/Downloads/project` uses several connections,
+  resumes after network drops and verifies SHA-256. See [docs/user-guide/get.md](docs/user-guide/get.md).
+
+## Security model in short
+
+* Plain HTTP is the default and is **not encrypted**: anyone who can capture traffic on your network can read the
+  files and the session cookie. For confidential files use `--tls` ([docs/user-guide/tls.md](docs/user-guide/tls.md))
+  and your organisation's data-classification rules.
+* The link carries a random token in the `#...` fragment (never sent in a request); it is exchanged once for a
+  `HttpOnly` cookie bound to the receiver's IP address. Optional password (Argon2id), expiry, download limit, kick.
+* Only regular, non-hidden files are shared. **Dotfiles, macOS-hidden items and every symlink are always excluded**,
+  with no switch to turn that off. Every path goes through one resolver that rejects traversal.
+* The sender listens on one private LAN address only. The management dashboard listens on `127.0.0.1` only.
+  Requests from public addresses are refused. There is no UPnP and no outbound network use.
+* Secrets (tokens, passwords, cookies, private keys) are never logged. Limits protect the sender: request header
+  size, body size, 256 concurrent connections, 64 sessions per share, timeouts for slow clients.
+* The release binary is ad-hoc signed, not Developer-ID signed or notarized, and your firewall or endpoint tool may
+  react to a new unsigned program opening a port.
+
+The full self-review is in [docs/security-review-v1.0.md](docs/security-review-v1.0.md).
+
+## Limitations
+
+* **Client isolation:** many guest and corporate Wi-Fi networks stop devices from talking to each other.
+  AlchemyDrop cannot work around that; `alchemydrop doctor --probe` tells you whether it is the problem.
+* HTTP is unencrypted by default (see above); `--tls` uses a self-signed certificate, so browsers warn.
+* Browsers cannot resume a ZIP download. Use `alchemydrop get` for very large folders.
+* Plain-HTTP shares are not usable from some locked-down browsers that force HTTPS.
+* macOS is the supported platform for v1.0. Linux (v1.1) and Windows (v1.2) are planned.
+
+## Troubleshooting
+
+Run `alchemydrop doctor`. It checks interfaces, ports, the local firewall and your TLS identity without changing
+anything, and prints a one-line fix for each problem. More: [docs/user-guide/troubleshooting.md](docs/user-guide/troubleshooting.md).
 
 ## Commands
 
-| Command | Purpose | Status |
-|---|---|---|
-| `alchemydrop share <paths…> [--browser \| --ui] [--password] [--expire 2h] [--max-downloads N] [--access-log FILE] [--no-tui]` | Share files/folders | works (window: M5) |
-| `alchemydrop ui` | Open the window with nothing shared | skeleton (M0), window in M5 |
-| `alchemydrop get <url>` | Download from the CLI (parallel, resumable) | M6 |
-| `alchemydrop doctor` | Diagnose network problems | M7 |
-| `alchemydrop cert show\|rotate` | TLS device identity | M6 |
+| Command | Purpose |
+|---|---|
+| `alchemydrop share <paths...>` | Share files and folders |
+| `alchemydrop ui` | Open the native window with nothing shared yet |
+| `alchemydrop get <url>` | Download a share (parallel, resumable, verified) |
+| `alchemydrop doctor [--json] [--probe] [--disk FILE]` | Diagnose network and environment problems (read-only) |
+| `alchemydrop cert show\|rotate` | TLS device identity |
+| `alchemydrop config get\|set\|list` | Stored defaults |
+| `alchemydrop --version` | Version, git hash, build date, features |
 
-### Sender modes
+Exit codes: `0` ok · `1` runtime error (or a failed `doctor` check) · `2` usage · `3` no usable LAN interface ·
+`4` requested port in use · `5`-`7` `get` pin / auth / partial failures.
 
-`share` always runs the receiver server on your LAN address. What you see on this computer depends on how you start it:
+## Development
 
-| Mode | How | What you get |
-|---|---|---|
-| Terminal UI | `alchemydrop share <paths…>` in a terminal | Live screen: host, interface, URL, QR code (hidden below 40 rows × 100 columns, `r` toggles it), expiry countdown, password state, a **Receivers** table and a **Transfers** table with progress bars, speed and ETA. |
-| Plain log | stdout is not a terminal (pipe, CI) or `--no-tui` | A banner, then one line per event (receiver connected, download started/finished, share ended). No tokens or passwords are ever printed after the banner. |
-| Browser dashboard | `--browser`, or press `b` in the terminal UI | A page on `http://127.0.0.1:<port>/admin` (loopback only, never reachable from the LAN) to create shares, copy the link, see the QR code, watch receivers and downloads live, kick a receiver, change password / expiry / download limit, stop, and read the access log. The address printed carries an access key in `#t=…` (a URL fragment, so it is never sent in a request); the page signs in with it and removes it from the address bar. |
-| Native window | `--ui` | M5. Until then it falls back to the browser dashboard. |
-
-Terminal keys: `q` stop and quit (asks first if downloads are running) · `↑ ↓` choose a receiver · `k` kick · `c` copy the URL (OSC 52, works over SSH on terminals that allow it) · `p` set/change/remove the password (typing is masked; asks whether to sign out connected receivers) · `e` change the expiry (`30m`, `2h`, `never`) · `r` QR on/off · `b` open the dashboard · `u` hint to restart with `--ui` · `?` help. The terminal is restored on `q`, Ctrl+C, SIGTERM and on a panic.
-
-Limits and logs: `--expire` ends the share after that long (in-flight downloads are cut). `--max-downloads N` counts **completed** whole-file and ZIP downloads (partial/range requests do not count); when the limit is reached new downloads are refused, running ones finish, and then the share ends. `--access-log FILE` appends every access (sign-ins, listings, downloads, previews, kicks) as JSON lines with mode `0600`; the log holds no tokens, passwords or cookies.
-
-While a transfer is running the computer is kept awake (display may still sleep); this is released 30 s after the last transfer ends.
-
-When a share ends, receivers see "This share has been stopped by the sender.", "This share has expired." or, after a kick, "You were disconnected by the sender." Changing the password with "sign out" sends connected receivers back to the unlock screen.
-
-Exit codes: `0` ok · `1` runtime error · `2` usage / not implemented yet · `3` no usable LAN
-interface · `4` requested port in use.
-
-## Developer gate
+Prerequisites: Rust (pinned by `rust-toolchain.toml`, install via [rustup](https://rustup.rs)), Node 24, and on Linux
+the Tauri build packages (`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`).
+For the full gate also `cargo install --locked cargo-deny cargo-audit`.
 
 ```bash
-cargo xtask ci     # fmt, web lint/typecheck/test/build, clippy, tests, headless build, TS type sync
-cargo xtask dist   # release binary → target/dist/alchemydrop
+cargo xtask web                          # install npm deps + build the web bundles (needed before cargo build)
+cargo run -p alchemydrop-cli -- share ./some-folder
+cargo xtask ci                           # fmt, web checks, clippy, tests, headless build, type sync, deny/audit
+cargo xtask dist [--target <triple>]     # release binary -> target/dist/
+sh scripts/test-install.sh               # install.sh against a locally served fake release
+cargo +nightly fuzz run --fuzz-dir fuzz vfs_resolve   # also range_header, zip_plan_names, manifest_line_parse, url_fragment_parse
 ```
 
-Run `cargo xtask web` before building the Rust crates: they embed `web/dist` at compile time and
-fail with `web assets missing: run cargo xtask web` otherwise.
+> **Walmart laptops:** public npm tarballs are blocked by the proxy. Point npm at the internal mirror:
+> `export NPM_CONFIG_REGISTRY=https://npm.ci.artifacts.walmart.com/artifactory/api/npm/npme-npm`
+> (the committed lockfile uses standard `registry.npmjs.org` URLs; npm rewrites the host automatically).
 
-## Layout
+### Layout
 
 ```
-crates/core    engine (interfaces, secrets, later: shares, VFS, auth, transfer)
-crates/server  axum routers + embedded web assets + DTOs (ts-rs → web/src/shared/api/generated)
-crates/client  `alchemydrop get` engine (M6)
+crates/core    engine: interfaces, config, shares, VFS, auth, transfer, ZIP, TLS identity, AdminService
+crates/server  axum routers + embedded web assets + DTOs (ts-rs -> web/src/shared/api/generated)
+crates/client  `alchemydrop get` engine
 crates/gui     Tauri v2 window as a library (feature "gui")
-crates/cli     the `alchemydrop` binary
-xtask          cargo xtask {web, ci, gen-types, dist}
+crates/cli     the `alchemydrop` binary (share, get, doctor, cert, config)
+xtask          cargo xtask {web, ci, gen-types, dist, bench}
+fuzz           cargo-fuzz targets and seed corpora
+scripts        install.sh and its test
 web            React + TS + Vite: receiver / admin / desktop bundles
-docs           PROGRESS.md, phase prompts, ADRs
+docs           user guides, architecture, security review, PROGRESS.md, ADRs, phase prompts
 ```
 
 Internal use only. See `LICENSE`.

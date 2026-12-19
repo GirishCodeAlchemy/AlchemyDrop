@@ -64,6 +64,8 @@ pub struct StartParams {
     pub max_downloads: Option<u32>,
     /// Append every access-log entry to this file (JSONL, `0600`).
     pub access_log: Option<PathBuf>,
+    /// Pre-compute SHA-256 for every file in the background (`--hash`).
+    pub hash: bool,
 }
 
 /// A started dashboard listener.
@@ -266,6 +268,9 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
             })
             .await
             .map_err(admin_error)?;
+        if params.hash {
+            admin.precompute_hashes(&created.id).map_err(admin_error)?;
+        }
         Some(created.id)
     };
 

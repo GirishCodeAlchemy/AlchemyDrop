@@ -598,7 +598,11 @@ pub fn sanitize_zip_name(raw: &str) -> Option<String> {
         .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '"'))
         .take(120)
         .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    // dots and spaces interleave (". .x"), so trim both in one pass
+    let cleaned = cleaned
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end()
+        .to_string();
     if cleaned.is_empty() {
         return None;
     }
@@ -1496,6 +1500,23 @@ mod tests {
             &mut |_| {},
         );
         assert_eq!(r, Err(Stop::Cancelled));
+    }
+
+    /// Found by the `zip_plan_names` fuzz target: dots and blanks interleaved
+    /// at the start used to leave a leading dot behind.
+    #[test]
+    fn sanitize_zip_name_never_keeps_a_leading_dot() {
+        for raw in [
+            ". .intcshari",
+            ". \0\0\0/.\0\0.\nintcshari",
+            " . . x",
+            "\t.\t.y",
+        ] {
+            let name = sanitize_zip_name(raw).expect("a name remains");
+            assert!(!name.starts_with('.') && !name.starts_with(' '), "{name:?}");
+            assert!(name.to_ascii_lowercase().ends_with(".zip"), "{name:?}");
+        }
+        assert_eq!(sanitize_zip_name(". ."), None);
     }
 
     #[test]

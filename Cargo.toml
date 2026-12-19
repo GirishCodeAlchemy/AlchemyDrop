@@ -5,7 +5,7 @@ members = ["crates/core", "crates/server", "crates/client", "crates/gui", "crate
 default-members = ["crates/cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.95"
 license-file = "LICENSE"
@@ -61,6 +61,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 time = "0.3"
+toml = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 x509-parser = "0.18"
 

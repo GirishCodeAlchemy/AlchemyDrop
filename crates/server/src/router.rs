@@ -18,6 +18,14 @@ use axum::{
 };
 use std::{sync::Arc, time::Instant};
 
+/// Most bytes a request's URI and headers may add up to (names, values and the
+/// request target). Real browsers send 1-4 KiB; anything near this is abuse.
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+
+/// Policy of responses that are neither pages nor previews (JSON, errors,
+/// downloads): nothing may load or embed anything.
+const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
                    style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
 
@@ -93,7 +101,15 @@ async fn harden(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let started = Instant::now();
 
-    let mut res = next.run(req).await;
+    let mut res = if request_head_len(&req) > MAX_HEADER_BYTES {
+        // Refuse before any handler (or log line) sees the oversized head.
+        let mut res = ApiError::HeaderTooLarge.into_response();
+        res.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        res
+    } else {
+        next.run(req).await
+    };
 
     let headers = res.headers_mut();
     headers.insert(
@@ -120,6 +136,12 @@ async fn harden(req: Request, next: Next) -> Response {
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
         );
+    } else if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        // Previews set their own (stricter) policy; everything else gets the lock-down.
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(API_CSP),
+        );
     }
 
     tracing::debug!(
@@ -130,6 +152,14 @@ async fn harden(req: Request, next: Next) -> Response {
         "request"
     );
     res
+}
+
+/// Size of the request target plus all header names and values.
+fn request_head_len(req: &Request) -> usize {
+    let uri = req.uri().to_string().len();
+    req.headers().iter().fold(uri, |n, (k, v)| {
+        n + k.as_str().len() + v.as_bytes().len() + 4
+    })
 }
 
 #[cfg(test)]

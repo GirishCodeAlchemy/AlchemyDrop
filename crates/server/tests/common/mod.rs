@@ -76,6 +76,8 @@ pub struct Options {
     pub stall_timeout: Option<Duration>,
     pub index_cap: Option<usize>,
     pub heartbeat: Option<Duration>,
+    pub login_per_minute: Option<u32>,
+    pub tuning: Option<listen::SocketTuning>,
     /// Adds files to `<tmp>/share` before the share (and its index) is created.
     pub setup: Option<fn(&Path)>,
 }
@@ -116,7 +118,9 @@ impl Harness {
             tls: false,
             tls_fingerprint: None,
             allowed_hosts: allowed_hosts(addr.port(), "test-host", &[]),
-            login_per_minute: alchemydrop_core::auth::LOGIN_ATTEMPTS_PER_MINUTE,
+            login_per_minute: opts
+                .login_per_minute
+                .unwrap_or(alchemydrop_core::auth::LOGIN_ATTEMPTS_PER_MINUTE),
             heartbeat: opts.heartbeat.unwrap_or(DEFAULT_HEARTBEAT),
             max_transfers: opts.max_transfers.unwrap_or(DEFAULT_MAX_TRANSFERS),
             stream: StreamConfig {
@@ -138,10 +142,11 @@ impl Harness {
             )
             .unwrap();
         let shutdown = CancellationToken::new();
-        tokio::spawn(listen::serve(
+        tokio::spawn(listen::serve_tuned(
             listener,
             router::receiver_router(Arc::clone(&ctx)),
             shutdown.clone(),
+            opts.tuning.unwrap_or_else(listen::SocketTuning::from_env),
         ));
         Self {
             addr,
@@ -367,4 +372,65 @@ pub fn pseudo_random(len: usize, mut seed: u64) -> Vec<u8> {
     }
     out.truncate(len);
     out
+}
+
+/// Headers that differ per run (time, ids, validators) and are left out of the snapshot.
+pub const VOLATILE: [&str; 6] = [
+    "date",
+    "content-length",
+    "etag",
+    "last-modified",
+    "transfer-encoding",
+    "connection",
+];
+
+pub fn describe_response(label: &str, res: &Response, replacements: &[(&str, &str)]) -> String {
+    let mut headers: Vec<(String, String)> = res
+        .headers
+        .iter()
+        .filter(|(k, _)| !VOLATILE.contains(&k.to_ascii_lowercase().as_str()))
+        .map(|(k, v)| {
+            let k = k.to_ascii_lowercase();
+            let mut v = if k == "set-cookie" {
+                // keep the attributes, hide the value
+                format!("<cookie>;{}", v.split_once(';').map_or("", |(_, a)| a))
+            } else {
+                v.clone()
+            };
+            for (secret, shown) in replacements {
+                v = v.replace(secret, shown);
+            }
+            (k, v)
+        })
+        .collect();
+    headers.sort();
+    let mut out = format!("{label} -> {}\n", res.status);
+    for (k, v) in headers {
+        let _ = writeln!(out, "    {k}: {v}");
+    }
+    out
+}
+
+/// The invariants that hold for *every* response, errors included.
+pub fn assert_hardened(label: &str, res: &Response) {
+    assert_eq!(
+        res.header("x-content-type-options"),
+        Some("nosniff"),
+        "{label}"
+    );
+    assert_eq!(
+        res.header("referrer-policy"),
+        Some("no-referrer"),
+        "{label}"
+    );
+    assert!(
+        res.header("content-security-policy").is_some(),
+        "{label}: no Content-Security-Policy"
+    );
+    assert!(
+        res.header("strict-transport-security").is_none(),
+        "{label}: HSTS must never be sent (AGENTS.md §2.6)"
+    );
+    assert!(res.header("x-powered-by").is_none(), "{label}");
+    assert!(res.header("server").is_none(), "{label}: version banner");
 }
