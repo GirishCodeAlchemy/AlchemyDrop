@@ -146,8 +146,9 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
             &local_ips(lan_addr.ip()),
         ),
         login_per_minute: params.net.login_rate,
+        heartbeat: context::DEFAULT_HEARTBEAT,
         max_transfers: context::DEFAULT_MAX_TRANSFERS,
-        stream: StreamConfig::default(),
+        stream: StreamConfig::from_env(),
     });
 
     let share_url = if params.paths.is_empty() {

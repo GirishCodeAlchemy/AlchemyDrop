@@ -7,20 +7,24 @@ function stateText(d: DownloadItem): string {
     case 'started':
       return 'Started in browser';
     case 'active': {
-      const done = d.bytesDone !== undefined ? formatBytes(d.bytesDone) : '';
-      const speed = d.bytesPerSecond !== undefined ? formatSpeed(d.bytesPerSecond) : '';
-      return [done, speed, d.etaSeconds != null ? `ETA ${formatEta(d.etaSeconds)}` : '']
+      const done = d.bytesDone ?? 0;
+      const pct = d.size ? Math.min(100, Math.floor((done / d.size) * 100)) : null;
+      return [
+        pct === null ? formatBytes(done) : `${pct}%`,
+        d.bytesPerSecond !== undefined ? formatSpeed(d.bytesPerSecond) : '',
+        d.etaSeconds != null ? `ETA ${formatEta(d.etaSeconds)}` : '',
+      ]
         .filter(Boolean)
         .join(' · ');
     }
     case 'done':
       return 'Finished';
     case 'failed':
-      return 'Failed';
+      return d.note ?? 'Failed';
   }
 }
 
-/** Collapsible list of downloads started from this tab (progress arrives with M3). */
+/** Collapsible list of this session's downloads with live progress from the event stream. */
 export function DownloadsPanel() {
   const items = useDownloads((s) => s.items);
   const clearFinished = useDownloads((s) => s.clearFinished);
@@ -50,6 +54,14 @@ export function DownloadsPanel() {
                   {d.size !== undefined ? `${formatBytes(d.size)} · ` : ''}
                   {stateText(d)}
                 </span>
+                {d.state === 'active' && d.size ? (
+                  <progress
+                    className="dl-progress"
+                    max={d.size}
+                    value={d.bytesDone ?? 0}
+                    aria-label={`Progress of ${d.name}`}
+                  />
+                ) : null}
               </li>
             ))}
           </ul>

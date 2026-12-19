@@ -7,6 +7,8 @@ use crate::{
 use alchemydrop_core::{
     auth::{self, Session},
     context::ReceiverContext,
+    events::{Event, TransferKind},
+    meter::MeterStream,
     share::Share,
     transfer::{self, RangeOutcome},
     util,
@@ -47,7 +49,7 @@ fn client_ip(addr: SocketAddr) -> std::net::IpAddr {
 }
 
 /// Finds the active share and the caller's valid session, or `404`.
-fn authorize(
+pub(crate) fn authorize(
     ctx: &ReceiverContext,
     share_id: &str,
     headers: &HeaderMap,
@@ -81,7 +83,7 @@ fn vfs_error(e: &VfsError) -> ApiError {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, VfsError> + Send + 'static,
 ) -> Result<T, ApiError> {
     match tokio::task::spawn_blocking(f).await {
@@ -133,6 +135,12 @@ pub async fn session(
     }
 
     let session = ctx.sessions.create(&share_id, addr.ip(), &user_agent);
+    ctx.events.emit(Event::SessionOpened {
+        share: share_id.clone(),
+        session: session.id.clone(),
+        ip: session.ip,
+        user_agent: session.user_agent.clone(),
+    });
     let cookie = auth::set_cookie_value(&share_id, &session.id, ctx.tls);
     let mut res = StatusCode::NO_CONTENT.into_response();
     res.headers_mut().insert(
@@ -175,10 +183,11 @@ pub async fn info(
         info.expires_at = share.expires_at_ms;
         info.tls = Some(ctx.tls);
         info.features = Some(Features {
-            zip: false,
-            progress: false,
+            zip: true,
+            progress: true,
             search: true,
             preview: true,
+            hash: true,
         });
     }
     Ok(Json(info))
@@ -356,11 +365,11 @@ pub struct FileQuery {
     dl: Option<String>,
 }
 
-fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+pub(crate) fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn set(headers: &mut HeaderMap, name: header::HeaderName, value: &str) {
+pub(crate) fn set(headers: &mut HeaderMap, name: header::HeaderName, value: &str) {
     if let Ok(v) = HeaderValue::from_str(value) {
         headers.insert(name, v);
     }
@@ -428,7 +437,7 @@ async fn serve_file(
     path: String,
     mode: Mode,
 ) -> Result<Response, ApiError> {
-    let (share, _) = authorize(ctx, share_id, headers, addr)?;
+    let (share, session) = authorize(ctx, share_id, headers, addr)?;
     let share_for_open = Arc::clone(&share);
     let (resolved, file, meta) = blocking(move || {
         let Target::Node(resolved) = vfs::resolve(&share_for_open, &path)? else {
@@ -555,6 +564,21 @@ async fn serve_file(
         share.cancel.clone(),
         Some(permit),
     );
-    *res.body_mut() = Body::from_stream(stream);
+    *res.body_mut() = match mode {
+        Mode::Download { .. } => {
+            let handle = ctx.meter.begin(
+                share_id,
+                &session.id,
+                TransferKind::File,
+                &name,
+                Some(len),
+                start,
+                share.cancel.clone(),
+            );
+            Body::from_stream(MeterStream::new(stream, handle))
+        }
+        // Inline previews (including video range probing) are not "transfers".
+        Mode::Preview => Body::from_stream(stream),
+    };
     Ok(res)
 }

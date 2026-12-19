@@ -23,7 +23,7 @@ async fn info_reports_features_after_login_only() {
     let after = h.get_authed(&cookie, &h.api("info")).await.json();
     assert_eq!(
         after["features"],
-        serde_json::json!({"zip": false, "progress": false, "search": true, "preview": true})
+        serde_json::json!({"zip": true, "progress": true, "search": true, "preview": true, "hash": true})
     );
 }
 

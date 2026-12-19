@@ -29,9 +29,12 @@ hyper-util = { version = "0.1", features = ["tokio", "server-graceful", "service
 libc = "0.2"
 qrcode = "0.15"
 rpassword = "7"
+socket2 = { version = "0.6", features = ["all"] }
 sha2 = "0.11"
 subtle = "2"
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["sync"] }
+crc32fast = "1"
+unicode-normalization = "0.1"
 tower = { version = "0.5", features = ["util"] }
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }

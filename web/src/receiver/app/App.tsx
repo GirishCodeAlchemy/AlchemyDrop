@@ -42,6 +42,7 @@ function Routes() {
 function Share({ shareId, vpath }: { shareId: string; vpath: string }) {
   const gate = useGate(shareId);
   const init = useUi((s) => s.init);
+  const stopped = useUi((s) => s.stopped);
   useEffect(() => init(shareId), [init, shareId]);
 
   switch (gate.phase) {
@@ -78,7 +79,7 @@ function Share({ shareId, vpath }: { shareId: string; vpath: string }) {
     case 'ready':
       return (
         <div className="app-shell">
-          <Header info={gate.info} connection={gate.connection} />
+          <Header info={gate.info} connection={stopped ? 'disconnected' : gate.connection} />
           <main className="app-main">
             <Explorer shareId={shareId} vpath={vpath} info={gate.info} />
           </main>

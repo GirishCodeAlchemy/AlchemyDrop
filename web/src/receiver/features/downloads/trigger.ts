@@ -1,6 +1,7 @@
 import type { EntryDto } from '@shared/api/generated/EntryDto';
 import { useToasts } from '@shared/ui';
-import { fileUrl } from '../../api/client';
+import { createZip, fileUrl, zipUrl } from '../../api/client';
+import { ApiError, describeError } from '../../api/errors';
 import { useDownloads } from '../../app/stores';
 
 /** Files fetched back-to-back in "Download separately" (browser limits apply). */
@@ -65,4 +66,29 @@ export async function downloadSeparately(
       .show(`Started ${batch.length} downloads. Select the rest again to download more.`);
   }
   return started;
+}
+
+/**
+ * Plans a ZIP of `paths` and starts its download. The archive size is exact, so the
+ * browser shows a real progress bar. Returns `false` (after a toast) if planning failed.
+ */
+export async function downloadZip(shareId: string, paths: readonly string[]): Promise<boolean> {
+  try {
+    const zip = await createZip(shareId, { paths: [...paths] });
+    useDownloads.getState().add({ name: zip.name, vpath: '', size: zip.size });
+    click(zipUrl(shareId, zip.zip_id), zip.name);
+    if (zip.skipped > 0) {
+      useToasts
+        .getState()
+        .show(
+          `${zip.skipped} item${zip.skipped === 1 ? '' : 's'} could not be read and ${zip.skipped === 1 ? 'was' : 'were'} left out.`,
+          8000,
+        );
+    }
+    return true;
+  } catch (e) {
+    const text = e instanceof ApiError ? describeError(e.app) : 'Could not prepare the ZIP.';
+    useToasts.getState().show(text, 8000);
+    return false;
+  }
 }

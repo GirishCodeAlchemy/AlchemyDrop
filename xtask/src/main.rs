@@ -3,10 +3,13 @@
 //! * `web` — install npm deps and build the three web bundles
 //! * `ci` — the full local gate (must pass before a phase is done)
 //! * `gen-types [--check]` — export TypeScript types from the Rust DTOs
+//! * `bench` — loopback / LAN throughput and memory harness
 //! * `dist` — release build of the single `alchemydrop` binary into `target/dist/`
 
 // Build tooling: the served-file read ban (AGENTS.md §2.1) applies to core/server/client only.
 #![allow(clippy::disallowed_methods, clippy::cast_precision_loss)]
+
+mod bench;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -38,6 +41,8 @@ enum Cmd {
     },
     /// Build the release binary into target/dist/.
     Dist,
+    /// Throughput, CPU and memory benchmarks (loopback, LAN, memory test).
+    Bench(bench::BenchArgs),
 }
 
 fn main() -> Result<()> {
@@ -46,6 +51,7 @@ fn main() -> Result<()> {
         Cmd::Ci => ci(),
         Cmd::GenTypes { check } => gen_types(check),
         Cmd::Dist => dist(),
+        Cmd::Bench(args) => bench::run(&args),
     }
 }
 

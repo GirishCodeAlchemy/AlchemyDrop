@@ -19,4 +19,8 @@ search: boolean,
 /**
  * `GET /preview` is available.
  */
-preview: boolean, };
+preview: boolean, 
+/**
+ * `GET /hash` is available.
+ */
+hash: boolean, };

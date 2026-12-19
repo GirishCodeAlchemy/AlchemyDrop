@@ -2,8 +2,11 @@ import type { ApiErrorBody } from '@shared/api/generated/ApiErrorBody';
 import type { EntryDto } from '@shared/api/generated/EntryDto';
 import type { ListResponse } from '@shared/api/generated/ListResponse';
 import type { SearchResponse } from '@shared/api/generated/SearchResponse';
+import type { HashResponse } from '@shared/api/generated/HashResponse';
 import type { SessionRequest } from '@shared/api/generated/SessionRequest';
 import type { ShareInfo } from '@shared/api/generated/ShareInfo';
+import type { ZipRequest } from '@shared/api/generated/ZipRequest';
+import type { ZipResponse } from '@shared/api/generated/ZipResponse';
 import { ApiError, mapError } from './errors';
 
 export type SortKey = 'name' | 'size' | 'modified';
@@ -110,4 +113,36 @@ export async function fetchTextPreview(
 ): Promise<{ text: string; truncated: boolean }> {
   const res = await send(previewUrl(shareId, path), undefined, signal);
   return { text: await res.text(), truncated: res.headers.get('X-Truncated') === 'true' };
+}
+
+/** Plans a ZIP of `paths`; the response carries the exact size and the id to download. */
+export async function createZip(shareId: string, body: ZipRequest): Promise<ZipResponse> {
+  const res = await send(`${base(shareId)}/zip`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return (await res.json()) as ZipResponse;
+}
+
+/** Download URL of a planned ZIP. */
+export function zipUrl(shareId: string, zipId: string): string {
+  return `${base(shareId)}/zip/${encodeURIComponent(zipId)}`;
+}
+
+/** SHA-256 of a file: `sha256` when ready, otherwise `state: "computing"` with progress. */
+export async function fetchHash(
+  shareId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<HashResponse> {
+  return json<HashResponse>(
+    `${base(shareId)}/hash?${new URLSearchParams({ path }).toString()}`,
+    signal,
+  );
+}
+
+/** URL of the server-sent event stream (transfer progress, warnings). */
+export function eventsUrl(shareId: string): string {
+  return `${base(shareId)}/events`;
 }

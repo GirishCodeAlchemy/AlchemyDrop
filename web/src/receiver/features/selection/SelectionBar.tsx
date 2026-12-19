@@ -1,5 +1,11 @@
+import { useState } from 'react';
 import { Button } from '@shared/ui';
-import { downloadOne, downloadSeparately, MAX_SEPARATE_DOWNLOADS } from '../downloads/trigger';
+import {
+  downloadOne,
+  downloadSeparately,
+  downloadZip,
+  MAX_SEPARATE_DOWNLOADS,
+} from '../downloads/trigger';
 import { useSelection } from '../../app/stores';
 import { formatBytes, plural } from '../../lib/format';
 import { filesOnly, selectedItems, summarize } from './model';
@@ -13,6 +19,7 @@ interface SelectionBarProps {
 export function SelectionBar({ shareId, zipAvailable }: SelectionBarProps) {
   const state = useSelection((s) => s.state);
   const clear = useSelection((s) => s.clear);
+  const [preparing, setPreparing] = useState(false);
   if (state.items.size === 0) return null;
 
   const sum = summarize(state);
@@ -25,7 +32,19 @@ export function SelectionBar({ shareId, zipAvailable }: SelectionBarProps) {
   ].filter(Boolean);
 
   const canZip = zipAvailable && !single;
-  const downloadDisabled = !single && !canZip;
+  const downloadDisabled = (!single && !canZip) || preparing;
+
+  const onDownload = () => {
+    if (single) {
+      downloadOne(shareId, single);
+      return;
+    }
+    setPreparing(true);
+    void downloadZip(
+      shareId,
+      items.map((i) => i.vpath),
+    ).finally(() => setPreparing(false));
+  };
 
   return (
     <div className="selection-bar" role="region" aria-label="Selection">
@@ -38,13 +57,15 @@ export function SelectionBar({ shareId, zipAvailable }: SelectionBarProps) {
           icon="download"
           disabled={downloadDisabled}
           title={
-            downloadDisabled ? 'Downloading several items as one ZIP is coming soon' : undefined
+            !single && !canZip
+              ? 'This sender cannot bundle several items into a ZIP'
+              : single
+                ? undefined
+                : 'Downloads the selection as one ZIP file'
           }
-          onClick={() => {
-            if (single) downloadOne(shareId, single);
-          }}
+          onClick={onDownload}
         >
-          Download
+          {preparing ? 'Preparing ZIP…' : single ? 'Download' : 'Download as ZIP'}
         </Button>
         {filesOnly(state) && items.length > 1 && (
           <Button

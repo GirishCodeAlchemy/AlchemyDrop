@@ -9,7 +9,7 @@ Updated by the agent at the end of every phase. The newest entries go at the top
 | M0 | Skeleton & single-binary plumbing | ✅ done | `phase/m0-skeleton` | 2026-12-12 | see M0 notes below |
 | M1 | Share & browse (VFS, auth, Range) | ✅ done | `phase/m1-share-and-browse` | 2026-12-12 | see M1 notes below |
 | M2 | Receiver explorer UI | ✅ done | `phase/m2-explorer-ui` | 2026-12-12 | see M2 notes below |
-| M3 | Streaming ZIP & transfer performance | ⬜ not started | | | |
+| M3 | Streaming ZIP & transfer performance | ✅ done (automated gate; LAN/manual items open) | `phase/m3-zip-and-performance` | 2026-12-18 | see M3 notes below |
 | M4 | AdminService, terminal UI, browser dashboard | ⬜ not started | | | |
 | M5 | Native window (`--ui`, Tauri) | ⬜ not started | | | |
 | M6 | `--tls` + receiver CLI (`alchemydrop get`) | ⬜ not started | | | |
@@ -43,6 +43,8 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - 2026-12-12 · M2 · Added a listing snapshot cache in core (4 slots, 30 s TTL) so paging a 50k-entry dir does not re-scan/sort per page.
 - 2026-12-12 · M2 · Hidden `--login-rate` / `ALCHEMYDROP_LOGIN_RATE` test hook raises the login limiter (default stays 5/min/IP) so Playwright can log in repeatedly.
 - 2026-12-12 · M2 · Dev profile compiles core/server at opt-level 2/1 so debug-build E2E perf is representative.
+- 2026-12-18 · M3 · ZIP writer is hand-rolled (STORED + Zip64 + data descriptors) so the exact `Content-Length` is a pure function of the plan; see ADR 0002 (`docs/adr/0002-hand-rolled-zip-writer.md`).
+- 2026-12-18 · M3 · Socket tuning (`TCP_NODELAY`, keep-alive, optional `SO_SNDBUF` via `ALCHEMYDROP_SNDBUF`, hyper buffer via env) is configurable; OS auto-tuning stays the default until a LAN benchmark proves a fixed value wins.
 - 2026-12-12 · M2 · Playwright (`npm --prefix web run test:e2e`) is not part of `cargo xtask ci` (needs browsers + a debug binary); run it manually before releases.
 
 ## Benchmarks (summary; details in docs/benchmarks.md)
@@ -65,7 +67,14 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - [ ] M2 · Manual: 10 GB transfer from a second laptop.
 - [ ] M2 · ZIP/"Download selection" is disabled until M3 sets `features.zip`; progress SSE panel wiring and the SHA-256 row land in M3.
 - [ ] M2 · Fuzz targets still not run; 4-concurrent-download RSS still not measured.
-- [ ] M3 · ADR numbers: 0001 is taken; the ZIP-writer ADR in the M3 prompt should use the next free number.
+- [x] M3 · ADR numbers: the ZIP-writer ADR is 0002.
+- [ ] M3 · Loopback single-file is 553 MB/s on this M4 with the release binary (raw TcpStream loopback on the same box is 484 MB/s), below the 1.5 GB/s acceptance target. The loopback ceiling here is the OS/hardware, not the server; confirm on a second machine / LAN before closing.
+- [ ] M3 · Manual: LAN benchmark vs `iperf3` (wired + Wi-Fi), 5 GB mixed-folder ZIP from a second laptop in Chrome/Safari, Archive Utility / 7-Zip open checks, and the 10 × 20 GiB memory run (loopback `memory` scenario peaked at 122 MiB RSS, under the 150 MiB limit).
+
+## M3 notes
+- New: `core::{zip_stream, hash, meter}`, event bus in `core::events`, server `transfers` routes (ZIP, SSE events, hash, manifest), `xtask bench` (loopback + LAN modes), `docs/benchmarks.md`.
+- Tests: core 78 unit + 7 index + 13 vfs; server 20 unit + 14 api + 10 explorer + 12 files + 11 http + 13 transfers + 1 logging + 1 memory; CLI 2 unit + 11 integration.
+- Loopback benchmarks and the memory scenario: see `docs/benchmarks.md`.
 
 ## M0 notes
 - Toolchain: rustc/cargo 1.95.0 (rustup, `~/.cargo/bin`; the mise shims on PATH are broken, so call `~/.cargo/bin/cargo` or prepend it to PATH), node v24.19.0, npm 12.2.0, vite 8.4.2, react 19.3.1, vitest 5.1.2, eslint 10.17.0, typescript 5.9.3, axum 0.8.9, tokio 1.54.2, ts-rs 12.0.1, rust-embed 8.14.0, tauri 2.13.0.

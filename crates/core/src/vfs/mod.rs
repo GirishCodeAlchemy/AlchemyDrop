@@ -14,6 +14,7 @@
 pub mod index;
 mod listcache;
 mod sort;
+pub mod walk;
 
 pub(crate) use listcache::{ListCache, ListKey};
 
@@ -36,6 +37,8 @@ pub use sort::natural_cmp;
 
 /// Longest accepted virtual path, in bytes.
 pub const MAX_VPATH_LEN: usize = 4096;
+/// Files at least this large get a sequential read-ahead hint when opened.
+const SEQUENTIAL_HINT_MIN: u64 = 1 << 20;
 /// Default and maximum listing page size.
 pub const DEFAULT_PAGE: u16 = 500;
 /// Largest page a client may request.
@@ -520,6 +523,9 @@ pub fn open_for_read(resolved: &Resolved) -> Result<(File, FileMeta), VfsError> 
     let meta = file.metadata().map_err(VfsError::from_io)?;
     if !meta.is_file() || FileId::of(&meta) != resolved.id {
         return Err(VfsError::NotFound);
+    }
+    if meta.len() >= SEQUENTIAL_HINT_MIN {
+        platform::advise_sequential(&file);
     }
     let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let mtime_ns = modified

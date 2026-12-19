@@ -16,6 +16,7 @@ tls = []
 argon2.workspace = true
 base64.workspace = true
 bytes.workspace = true
+crc32fast.workspace = true
 gethostname.workspace = true
 getrandom.workspace = true
 governor.workspace = true
@@ -29,10 +30,12 @@ tokio-util.workspace = true
 if-addrs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+unicode-normalization.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 proptest = "1"
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 
 [lints]

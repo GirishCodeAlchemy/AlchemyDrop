@@ -1,4 +1,7 @@
 import { create } from 'zustand';
+import type { TransferFinishedEvent } from '@shared/api/generated/TransferFinishedEvent';
+import type { TransferProgressEvent } from '@shared/api/generated/TransferProgressEvent';
+import type { TransferStartedEvent } from '@shared/api/generated/TransferStartedEvent';
 import {
   clear as clearSel,
   emptySelection,
@@ -27,6 +30,8 @@ interface UiState {
   /** vpath shown in the preview drawer, if open. */
   previewing: string | null;
   downloadsOpen: boolean;
+  /** The sender stopped sharing (SSE `share_stopped`). */
+  stopped: boolean;
   init: (shareId: string) => void;
   setView: (v: ViewMode) => void;
   setSort: (s: SortPref) => void;
@@ -36,6 +41,7 @@ interface UiState {
   openPreview: (vpath: string) => void;
   closePreview: () => void;
   toggleDownloads: () => void;
+  setStopped: (v: boolean) => void;
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -47,6 +53,7 @@ export const useUi = create<UiState>((set, get) => ({
   highlight: null,
   previewing: null,
   downloadsOpen: false,
+  stopped: false,
   init: (shareId) => {
     if (get().shareId !== shareId) set({ shareId, sort: loadSort(shareId) });
   },
@@ -62,6 +69,7 @@ export const useUi = create<UiState>((set, get) => ({
   openPreview: (previewing) => set({ previewing }),
   closePreview: () => set({ previewing: null }),
   toggleDownloads: () => set((s) => ({ downloadsOpen: !s.downloadsOpen })),
+  setStopped: (stopped) => set({ stopped }),
 }));
 
 interface SelectionStore {
@@ -96,29 +104,37 @@ export interface DownloadItem {
   vpath: string;
   size?: number | undefined;
   state: DownloadState;
-  /** Filled by progress events once `features.progress` exists (M3). */
+  /** Sender-side transfer id once the event stream reported it. */
+  transferId?: number | undefined;
   bytesDone?: number | undefined;
   bytesPerSecond?: number | undefined;
   etaSeconds?: number | null | undefined;
+  /** Why a transfer ended unsuccessfully. */
+  note?: string | undefined;
 }
 
-/** Typed shape of the future SSE progress events (M3). */
-export type ProgressEvent =
-  | {
-      type: 'progress';
-      id: number;
-      bytesDone: number;
-      bytesPerSecond: number;
-      etaSeconds: number | null;
-    }
-  | { type: 'done'; id: number }
-  | { type: 'failed'; id: number };
+/** Seconds left at the current rate, or `null` when unknown. */
+export function etaOf(sent: number, total: number | undefined, rate: number): number | null {
+  if (total === undefined || rate <= 0) return null;
+  return Math.max(0, Math.round((total - sent) / rate));
+}
+
+const FAILURE_NOTE: Record<string, string> = {
+  client_aborted: 'Interrupted',
+  cancelled: 'The sender stopped sharing',
+  error: 'The sender could not finish this transfer',
+};
 
 interface DownloadsStore {
   items: DownloadItem[];
   nextId: number;
   add: (item: Omit<DownloadItem, 'id' | 'state'>) => number;
-  apply: (event: ProgressEvent) => void;
+  /** SSE `transfer_started`: claims the oldest matching click, or adds a new row. */
+  onStarted: (e: TransferStartedEvent) => void;
+  /** SSE `transfer_progress`. */
+  onProgress: (e: TransferProgressEvent) => void;
+  /** SSE `transfer_finished`. */
+  onFinished: (e: TransferFinishedEvent) => void;
   clearFinished: () => void;
 }
 
@@ -130,20 +146,70 @@ export const useDownloads = create<DownloadsStore>((set, get) => ({
     set((s) => ({ nextId: id + 1, items: [{ ...item, id, state: 'started' }, ...s.items] }));
     return id;
   },
-  apply: (event) =>
+  onStarted: (e) =>
+    set((s) => {
+      const known = s.items.some((i) => i.transferId === e.transfer);
+      if (known) return s;
+      // The oldest unclaimed click with this name is the one that just started.
+      let claim = -1;
+      s.items.forEach((it, idx) => {
+        if (it.state === 'started' && it.transferId === undefined && it.name === e.label)
+          claim = idx;
+      });
+      if (claim >= 0) {
+        return {
+          items: s.items.map((it, idx) =>
+            idx === claim
+              ? {
+                  ...it,
+                  state: 'active' as const,
+                  transferId: e.transfer,
+                  bytesDone: 0,
+                  size: it.size ?? e.total,
+                }
+              : it,
+          ),
+        };
+      }
+      const id = s.nextId;
+      const row: DownloadItem = {
+        id,
+        name: e.label,
+        vpath: '',
+        size: e.total,
+        state: 'active',
+        transferId: e.transfer,
+        bytesDone: 0,
+      };
+      return { nextId: id + 1, items: [row, ...s.items] };
+    }),
+  onProgress: (e) =>
+    set((s) => ({
+      items: s.items.map((it) =>
+        it.transferId === e.transfer && it.state === 'active'
+          ? {
+              ...it,
+              bytesDone: e.sent,
+              bytesPerSecond: e.rate_bps,
+              etaSeconds: etaOf(e.sent, e.total, e.rate_bps),
+            }
+          : it,
+      ),
+    })),
+  onFinished: (e) =>
     set((s) => ({
       items: s.items.map((it) => {
-        if (it.id !== event.id) return it;
-        if (event.type === 'progress') {
-          return {
-            ...it,
-            state: 'active',
-            bytesDone: event.bytesDone,
-            bytesPerSecond: event.bytesPerSecond,
-            etaSeconds: event.etaSeconds,
-          };
+        if (it.transferId !== e.transfer) return it;
+        if (e.outcome === 'completed') {
+          return { ...it, state: 'done' as const, bytesDone: e.sent, etaSeconds: null };
         }
-        return { ...it, state: event.type === 'done' ? 'done' : 'failed' };
+        return {
+          ...it,
+          state: 'failed' as const,
+          bytesDone: e.sent,
+          etaSeconds: null,
+          note: FAILURE_NOTE[e.outcome] ?? 'Failed',
+        };
       }),
     })),
   clearFinished: () => set((s) => ({ items: s.items.filter((i) => i.state === 'active') })),

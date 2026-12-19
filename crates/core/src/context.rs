@@ -2,16 +2,23 @@
 
 use crate::{
     auth::{LoginLimiter, Sessions},
+    events::{Event, EventBus},
+    hash::HashService,
+    meter::Meter,
     share::ShareRegistry,
     transfer::StreamConfig,
+    zip_stream::ZipJobs,
 };
 use std::{
     collections::HashSet,
     net::{IpAddr, SocketAddr},
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::Semaphore;
 
+/// Default interval of the receiver event stream heartbeat.
+pub const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(15);
 /// Default cap on simultaneous file transfers.
 pub const DEFAULT_MAX_TRANSFERS: usize = 32;
 
@@ -30,6 +37,8 @@ pub struct ReceiverConfig {
     pub stream: StreamConfig,
     /// Login attempts per minute per client IP.
     pub login_per_minute: u32,
+    /// Interval of the `/events` heartbeat.
+    pub heartbeat: Duration,
 }
 
 /// Everything the receiver API needs, shared behind an `Arc`.
@@ -51,13 +60,28 @@ pub struct ReceiverContext {
     pub allowed_hosts: HashSet<String>,
     /// Streaming tuning.
     pub stream: StreamConfig,
+    /// Interval of the `/events` heartbeat.
+    pub heartbeat: Duration,
+    /// Event bus (receiver progress stream, sender UIs).
+    pub events: EventBus,
+    /// Transfer metering.
+    pub meter: Arc<Meter>,
+    /// Lazy SHA-256 service.
+    pub hashes: Arc<HashService>,
+    /// Planned ZIP archives.
+    pub zips: ZipJobs,
 }
 
 impl ReceiverContext {
     /// Builds the shared state.
     #[must_use]
     pub fn new(cfg: ReceiverConfig) -> Arc<Self> {
+        let events = EventBus::new();
         Arc::new(Self {
+            meter: Meter::new(events.clone()),
+            events,
+            hashes: HashService::new(),
+            zips: ZipJobs::new(),
             registry: ShareRegistry::new(),
             sessions: Sessions::new(),
             login_limiter: LoginLimiter::with_per_minute(cfg.login_per_minute),
@@ -66,13 +90,21 @@ impl ReceiverContext {
             tls: cfg.tls,
             allowed_hosts: cfg.allowed_hosts,
             stream: cfg.stream,
+            heartbeat: cfg.heartbeat,
         })
     }
 
     /// Stops a share: cancels its streams and drops its sessions.
     pub fn stop_share(&self, id: &str) -> bool {
         let removed = self.registry.remove(id);
-        self.sessions.drop_share(id);
+        for session in self.sessions.drop_share(id) {
+            self.events.emit(Event::SessionClosed {
+                share: id.to_string(),
+                session,
+                reason: "share_stopped".to_string(),
+            });
+        }
+        self.zips.drop_share(id);
         removed
     }
 }

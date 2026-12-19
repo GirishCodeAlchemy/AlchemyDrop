@@ -3,7 +3,10 @@
 use std::{
     fs::{File, Metadata, OpenOptions},
     io,
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
+    },
     path::Path,
 };
 
@@ -63,4 +66,25 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<File> {
 /// `UnexpectedEof` if the file is shorter than requested.
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     file.read_exact_at(buf, offset)
+}
+
+/// Tells the OS that `file` will be read sequentially (best effort, errors
+/// ignored): `fcntl(F_RDAHEAD)` on macOS, `posix_fadvise(SEQUENTIAL)` on Linux.
+pub fn advise_sequential(file: &File) {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: `fcntl(F_RDAHEAD, 1)` only reads its integer argument, and the
+        // descriptor stays valid for the whole call because `file` is borrowed.
+        let _ = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 1) };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `posix_fadvise` takes plain integers; the descriptor is valid
+        // because `file` is borrowed for the duration of the call.
+        let _ = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL) };
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = file.as_raw_fd();
+    }
 }

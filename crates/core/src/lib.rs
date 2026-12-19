@@ -7,6 +7,9 @@
 //! * [`share`] — shares, roots, tokens and passwords;
 //! * [`auth`] — receiver sessions, cookies, login rate limiting;
 //! * [`transfer`] — range parsing, validators and the bounded-memory streamer;
+//! * [`zip_stream`] — streaming ZIP writer with an exact precomputed size;
+//! * [`events`] / [`meter`] — event bus and transfer metering;
+//! * [`hash`] — lazy cached SHA-256;
 //! * [`context`] — shared receiver state and request guards' policy;
 //! * [`redact`] — secret wrapper that keeps tokens out of logs.
 //!
@@ -21,6 +24,9 @@
 
 pub mod auth;
 pub mod context;
+pub mod events;
+pub mod hash;
+pub mod meter;
 pub mod net;
 pub mod platform;
 pub mod redact;
@@ -28,3 +34,4 @@ pub mod share;
 pub mod transfer;
 pub mod util;
 pub mod vfs;
+pub mod zip_stream;

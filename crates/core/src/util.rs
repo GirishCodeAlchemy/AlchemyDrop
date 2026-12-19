@@ -94,6 +94,39 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// Calendar breakdown of a UTC instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CivilUtc {
+    /// Year (e.g. 2026).
+    pub year: i64,
+    /// Month `1..=12`.
+    pub month: u32,
+    /// Day of month `1..=31`.
+    pub day: u32,
+    /// Hour `0..=23`.
+    pub hour: u32,
+    /// Minute `0..=59`.
+    pub minute: u32,
+    /// Second `0..=59`.
+    pub second: u32,
+}
+
+/// Breaks seconds since the Unix epoch into a UTC calendar date and time.
+#[must_use]
+pub fn civil_utc(secs: i64) -> CivilUtc {
+    let days = secs.div_euclid(86_400);
+    let rem = u32::try_from(secs.rem_euclid(86_400)).unwrap_or(0);
+    let (year, month, day) = civil_from_days(days);
+    CivilUtc {
+        year,
+        month,
+        day,
+        hour: rem / 3600,
+        minute: (rem % 3600) / 60,
+        second: rem % 60,
+    }
+}
+
 /// Formats a time as an HTTP `IMF-fixdate`, e.g. `Sun, 06 Nov 1994 08:49:37 GMT`.
 #[must_use]
 pub fn http_date(t: SystemTime) -> String {

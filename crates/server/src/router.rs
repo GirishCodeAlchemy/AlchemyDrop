@@ -4,7 +4,7 @@ use crate::{
     api::ApiError,
     assets::{self, AdminAssets, ReceiverAssets},
     dto::HealthResponse,
-    guards, receiver,
+    guards, receiver, transfers,
 };
 use alchemydrop_core::context::ReceiverContext;
 use axum::{
@@ -37,6 +37,14 @@ pub fn receiver_router(ctx: Arc<ReceiverContext>) -> Router {
             "/api/s/{id}/preview",
             get(receiver::preview).head(receiver::preview),
         )
+        .route("/api/s/{id}/zip", post(transfers::create_zip))
+        .route(
+            "/api/s/{id}/zip/{zip_id}",
+            get(transfers::download_zip).head(transfers::download_zip),
+        )
+        .route("/api/s/{id}/events", get(transfers::events))
+        .route("/api/s/{id}/hash", get(transfers::hash))
+        .route("/api/s/{id}/manifest", get(transfers::manifest))
         .fallback(|| async { ApiError::NotFound })
         .layer(middleware::from_fn_with_state(
             Arc::clone(&ctx),

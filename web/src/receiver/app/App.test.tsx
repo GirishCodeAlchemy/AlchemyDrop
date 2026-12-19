@@ -22,7 +22,7 @@ const FULL_INFO = {
   password_required: false,
   share_id: 'abc',
   roots: [],
-  features: { zip: false, progress: false, search: true, preview: true },
+  features: { zip: false, progress: false, search: true, preview: true, hash: false },
 };
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -95,6 +95,7 @@ beforeEach(() => {
     highlight: null,
     previewing: null,
     downloadsOpen: false,
+    stopped: false,
   });
 });
 
@@ -208,7 +209,7 @@ describe('explorer', () => {
     fireEvent.click(row(/e\.bin/), { ctrlKey: true });
     const bar = screen.getByRole('region', { name: 'Selection' });
     expect(bar).toHaveTextContent('1 file · 1 folder · 350 B');
-    expect(within(bar).getByRole('button', { name: 'Download' })).toBeDisabled();
+    expect(within(bar).getByRole('button', { name: 'Download as ZIP' })).toBeDisabled();
     expect(within(bar).queryByRole('button', { name: 'Download separately' })).toBeNull();
   });
 
@@ -345,4 +346,170 @@ describe('explorer', () => {
     expect(img).toHaveAttribute('loading', 'lazy');
     expect(img?.getAttribute('src')).toBe('/api/s/abc/preview?path=b.png');
   });
+});
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  url: string;
+  closed = false;
+  private listeners = new Map<string, ((e: Event) => void)[]>();
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener(name: string, fn: (e: Event) => void) {
+    this.listeners.set(name, [...(this.listeners.get(name) ?? []), fn]);
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(name: string, data: unknown) {
+    for (const fn of this.listeners.get(name) ?? []) {
+      fn(new MessageEvent(name, { data: JSON.stringify(data) }));
+    }
+  }
+}
+
+const LIVE_INFO = {
+  ...FULL_INFO,
+  features: { zip: true, progress: true, search: true, preview: true, hash: true },
+};
+
+describe('transfers (ZIP, progress, SHA-256)', () => {
+  beforeEach(() => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function openLive(
+    over: (url: URL, init?: RequestInit) => Response | undefined = () => undefined,
+  ) {
+    const server = fakeServer((url, init) => {
+      if (url.pathname.endsWith('/info')) return json(200, LIVE_INFO);
+      return over(url, init);
+    });
+    visit('/s/abc/browse');
+    render(<App />);
+    await screen.findByRole('row', { name: /docs/ });
+    return server;
+  }
+  const row = (n: RegExp) => screen.getByRole('row', { name: n });
+
+  it('multi-selection downloads as one ZIP with the exact size and shows live progress', async () => {
+    let zipBody: { paths: string[] } | null = null;
+    await openLive((url, init) => {
+      if (url.pathname.endsWith('/zip') && init?.method === 'POST') {
+        zipBody = JSON.parse(String(init.body)) as { paths: string[] };
+        return json(200, {
+          zip_id: 'z1',
+          size: 1000,
+          entries: 4,
+          skipped: 0,
+          name: 'AlchemyDrop-test.zip',
+        });
+      }
+      return undefined;
+    });
+    const clicks: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicks.push(this.getAttribute('href') ?? '');
+    });
+    fireEvent.click(row(/a\.txt/));
+    fireEvent.click(row(/c\.pdf/), { ctrlKey: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Download as ZIP' }));
+    await waitFor(() => expect(clicks).toEqual(['/api/s/abc/zip/z1']));
+    expect(zipBody).toEqual({ paths: ['a.txt', 'c.pdf'] });
+    expect(useDownloads.getState().items[0]).toMatchObject({
+      name: 'AlchemyDrop-test.zip',
+      size: 1000,
+      state: 'started',
+    });
+
+    // the event stream drives the panel
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    expect(es.url).toBe('/api/s/abc/events');
+    es.emit('transfer_started', {
+      transfer: 7,
+      kind: 'zip',
+      label: 'AlchemyDrop-test.zip',
+      total: 1000,
+      range_start: 0,
+    });
+    es.emit('transfer_progress', { transfer: 7, sent: 400, total: 1000, rate_bps: 200 });
+    await userEvent.click(screen.getByRole('button', { name: /Downloads \(1\)/ }));
+    expect(screen.getByText(/40% · 200 B\/s · ETA 0:03/)).toBeInTheDocument();
+    expect(
+      screen.getByRole('progressbar', { name: /Progress of AlchemyDrop-test.zip/ }),
+    ).toHaveValue(400);
+    es.emit('transfer_finished', {
+      transfer: 7,
+      outcome: 'completed',
+      sent: 1000,
+      duration_ms: 5000,
+    });
+    expect(await screen.findByText(/Finished/)).toBeInTheDocument();
+  });
+
+  it('a failed ZIP request shows the reason and does not start a download', async () => {
+    await openLive((url, init) =>
+      url.pathname.endsWith('/zip') && init?.method === 'POST'
+        ? json(413, { error: { code: 'payload_too_large', message: 'too big' } })
+        : undefined,
+    );
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    fireEvent.click(row(/a\.txt/));
+    fireEvent.click(row(/c\.pdf/), { ctrlKey: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Download as ZIP' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Download as ZIP' })).toBeEnabled(),
+    );
+    expect(click).not.toHaveBeenCalled();
+    expect(useDownloads.getState().items).toHaveLength(0);
+  });
+
+  it('warnings from the sender become toasts and share_stopped flips the pill', async () => {
+    await openLive();
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    es.emit('warning', {
+      message: '"a.txt" changed while the archive was being sent; re-download that file',
+    });
+    expect(await screen.findByText(/re-download that file/)).toBeInTheDocument();
+    es.emit('share_stopped', {});
+    expect(await screen.findByText('Disconnected')).toBeInTheDocument();
+    expect(es.closed).toBe(true);
+  });
+
+  it('no event stream is opened when the sender does not offer progress', async () => {
+    fakeServer();
+    visit('/s/abc/browse');
+    render(<App />);
+    await screen.findByRole('row', { name: /docs/ });
+    expect(FakeEventSource.instances).toHaveLength(0);
+  });
+
+  it('SHA-256: Compute polls until the digest is ready', async () => {
+    let calls = 0;
+    await openLive((url) => {
+      if (!url.pathname.endsWith('/hash')) return undefined;
+      calls += 1;
+      return calls < 3
+        ? json(202, { state: 'computing', progress: 0.5 })
+        : json(200, { sha256: 'ab'.repeat(32) });
+    });
+    await userEvent.click(within(row(/a\.txt/)).getByRole('button', { name: 'Preview a.txt' }));
+    const dialog = await screen.findByRole('dialog', { name: 'a.txt' });
+    expect(calls).toBe(0);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Compute' }));
+    expect(await within(dialog).findByText(/Computing… 50%/)).toBeInTheDocument();
+    expect(await within(dialog).findByTestId('sha256', {}, { timeout: 4000 })).toHaveTextContent(
+      'ab'.repeat(32),
+    );
+  }, 10_000);
 });

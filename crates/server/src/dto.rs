@@ -116,6 +116,8 @@ pub struct Features {
     pub search: bool,
     /// `GET /preview` is available.
     pub preview: bool,
+    /// `GET /hash` is available.
+    pub hash: bool,
 }
 
 /// Response of `GET /api/s/:id/search`.
@@ -207,4 +209,142 @@ pub struct ApiErrorDetail {
 pub struct ApiErrorBody {
     /// Error detail.
     pub error: ApiErrorDetail,
+}
+
+/// Body of `POST /api/s/:id/zip`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ZipRequest {
+    /// Virtual paths to include (1 to 10,000). `""` selects the whole share.
+    pub paths: Vec<String>,
+    /// Archive file name (default: the single folder's name, or a timestamped name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+}
+
+/// Response of `POST /api/s/:id/zip`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ZipResponse {
+    /// Id to pass to `GET /api/s/:id/zip/:zip_id`.
+    pub zip_id: String,
+    /// Exact size of the archive in bytes.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Number of entries (files and folders).
+    pub entries: u32,
+    /// Entries that could not be read while planning.
+    pub skipped: u32,
+    /// File name the browser will save the archive as.
+    pub name: String,
+}
+
+/// Response of `GET /api/s/:id/hash`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HashResponse {
+    /// Lower-case hex SHA-256 (present with `200`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sha256: Option<String>,
+    /// `"computing"` (present with `202`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<String>,
+    /// Fraction hashed so far, `0..=1` (present with `202`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<f64>,
+}
+
+/// One line of `GET /api/s/:id/manifest` (`application/x-ndjson`).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ManifestLine {
+    /// Virtual path.
+    pub vpath: String,
+    /// File or directory.
+    pub kind: EntryKindDto,
+    /// Size in bytes (files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub size: Option<u64>,
+    /// Modification time, milliseconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub mtime_ms: i64,
+    /// Strong `ETag` (files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub etag: Option<String>,
+    /// SHA-256 when it has already been computed (files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sha256: Option<String>,
+}
+
+/// SSE `transfer_started`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TransferStartedEvent {
+    /// Transfer id.
+    #[ts(type = "number")]
+    pub transfer: u64,
+    /// `"file"` or `"zip"`.
+    #[ts(type = "\"file\" | \"zip\"")]
+    pub kind: String,
+    /// File or archive name.
+    pub label: String,
+    /// Bytes that will be sent, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub total: Option<u64>,
+    /// First byte of a range request.
+    #[ts(type = "number")]
+    pub range_start: u64,
+}
+
+/// SSE `transfer_progress`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TransferProgressEvent {
+    /// Transfer id.
+    #[ts(type = "number")]
+    pub transfer: u64,
+    /// Bytes handed to the socket so far.
+    #[ts(type = "number")]
+    pub sent: u64,
+    /// Bytes that will be sent, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub total: Option<u64>,
+    /// Smoothed rate in bytes per second.
+    #[ts(type = "number")]
+    pub rate_bps: u64,
+}
+
+/// SSE `transfer_finished`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TransferFinishedEvent {
+    /// Transfer id.
+    #[ts(type = "number")]
+    pub transfer: u64,
+    /// How the transfer ended.
+    #[ts(type = "\"completed\" | \"client_aborted\" | \"cancelled\" | \"error\"")]
+    pub outcome: String,
+    /// Bytes handed to the socket.
+    #[ts(type = "number")]
+    pub sent: u64,
+    /// Wall time in milliseconds.
+    #[ts(type = "number")]
+    pub duration_ms: u64,
+}
+
+/// SSE `warning`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WarningEvent {
+    /// Human-readable message.
+    pub message: String,
 }

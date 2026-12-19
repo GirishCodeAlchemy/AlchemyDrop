@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { EntryDto } from '@shared/api/generated/EntryDto';
 import { Button, Drawer, Skeleton } from '@shared/ui';
-import { fetchTextPreview, previewUrl } from '../../api/client';
+import { fetchHash, fetchTextPreview, previewUrl } from '../../api/client';
 import { describeError, ApiError } from '../../api/errors';
 import { previewKind, typeLabel } from '../../lib/fileTypes';
 import { formatBytes, formatDate } from '../../lib/format';
@@ -16,6 +16,8 @@ interface PreviewDrawerProps {
   siblings: readonly EntryDto[];
   onSelect: (vpath: string) => void;
   onClose: () => void;
+  /** `features.hash`: show the SHA-256 row. */
+  hashAvailable?: boolean;
 }
 
 function TextPreview({ shareId, vpath }: { shareId: string; vpath: string }) {
@@ -45,8 +47,57 @@ function TextPreview({ shareId, vpath }: { shareId: string; vpath: string }) {
   );
 }
 
+/** SHA-256 on demand: "Compute" starts it on the sender; the row polls once a second until ready. */
+function Sha256Row({ shareId, vpath }: { shareId: string; vpath: string }) {
+  const [requested, setRequested] = useState(false);
+  const q = useQuery({
+    queryKey: ['hash', shareId, vpath],
+    queryFn: ({ signal }) => fetchHash(shareId, vpath, signal),
+    enabled: requested,
+    retry: false,
+    staleTime: Infinity,
+    refetchInterval: (query) => (query.state.data?.sha256 ? false : 1000),
+  });
+  const hash = q.data?.sha256;
+  let content;
+  if (hash) {
+    content = (
+      <code className="mono sha" data-testid="sha256">
+        {hash}
+      </code>
+    );
+  } else if (q.isError) {
+    content = (
+      <span role="alert" className="error-text">
+        Could not compute it.{' '}
+        <Button variant="ghost" onClick={() => void q.refetch()}>
+          Try again
+        </Button>
+      </span>
+    );
+  } else if (requested) {
+    const pct = Math.round((q.data?.progress ?? 0) * 100);
+    content = <span role="status">Computing… {pct}%</span>;
+  } else {
+    content = <Button onClick={() => setRequested(true)}>Compute</Button>;
+  }
+  return (
+    <>
+      <dt>SHA-256</dt>
+      <dd>{content}</dd>
+    </>
+  );
+}
+
 /** Image / video / audio / PDF / text preview with a details panel. */
-export function PreviewDrawer({ shareId, entry, siblings, onSelect, onClose }: PreviewDrawerProps) {
+export function PreviewDrawer({
+  shareId,
+  entry,
+  siblings,
+  onSelect,
+  onClose,
+  hashAvailable = false,
+}: PreviewDrawerProps) {
   const [zoom, setZoom] = useState<'fit' | 'actual'>('fit');
   const kind = previewKind(entry.name);
   const url = previewUrl(shareId, entry.vpath);
@@ -136,6 +187,9 @@ export function PreviewDrawer({ shareId, entry, siblings, onSelect, onClose }: P
           <dd>{typeLabel(entry)}</dd>
           <dt>Path</dt>
           <dd className="mono">{entry.vpath}</dd>
+          {hashAvailable && entry.kind === 'file' && (
+            <Sha256Row key={entry.vpath} shareId={shareId} vpath={entry.vpath} />
+          )}
         </dl>
         <Button variant="primary" icon="download" onClick={() => downloadOne(shareId, entry)}>
           Download

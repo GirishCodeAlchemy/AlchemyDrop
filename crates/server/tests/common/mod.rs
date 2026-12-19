@@ -8,7 +8,9 @@
 )]
 
 use alchemydrop_core::{
-    context::{allowed_hosts, ReceiverConfig, ReceiverContext, DEFAULT_MAX_TRANSFERS},
+    context::{
+        allowed_hosts, ReceiverConfig, ReceiverContext, DEFAULT_HEARTBEAT, DEFAULT_MAX_TRANSFERS,
+    },
     redact::Redacted,
     share::ShareOptions,
     transfer::StreamConfig,
@@ -73,6 +75,7 @@ pub struct Options {
     pub max_transfers: Option<usize>,
     pub stall_timeout: Option<Duration>,
     pub index_cap: Option<usize>,
+    pub heartbeat: Option<Duration>,
     /// Adds files to `<tmp>/share` before the share (and its index) is created.
     pub setup: Option<fn(&Path)>,
 }
@@ -113,6 +116,7 @@ impl Harness {
             tls: false,
             allowed_hosts: allowed_hosts(addr.port(), "test-host", &[]),
             login_per_minute: alchemydrop_core::auth::LOGIN_ATTEMPTS_PER_MINUTE,
+            heartbeat: opts.heartbeat.unwrap_or(DEFAULT_HEARTBEAT),
             max_transfers: opts.max_transfers.unwrap_or(DEFAULT_MAX_TRANSFERS),
             stream: StreamConfig {
                 stall_timeout: opts
@@ -188,6 +192,17 @@ impl Harness {
         self.get(path, &[("Cookie", cookie)]).await
     }
 
+    pub async fn get_authed_with(
+        &self,
+        cookie: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+    ) -> Response {
+        let mut h = vec![("Cookie", cookie)];
+        h.extend_from_slice(extra);
+        self.get(path, &h).await
+    }
+
     pub async fn post_json(&self, path: &str, body: &str, headers: &[(&str, &str)]) -> Response {
         let mut h = vec![("Content-Type", "application/json")];
         h.extend_from_slice(headers);
@@ -235,10 +250,13 @@ pub async fn send(
         let _ = write!(head, "Content-Length: {}\r\n", b.len());
     }
     head.push_str("Connection: close\r\n\r\n");
-    stream.write_all(head.as_bytes()).await.unwrap();
+    // One write: a server that answers without reading the body must not see
+    // the body arrive after it already closed the socket (RST).
+    let mut wire = head.into_bytes();
     if let Some(b) = body {
-        stream.write_all(b).await.unwrap();
+        wire.extend_from_slice(b);
     }
+    stream.write_all(&wire).await.unwrap();
 }
 
 pub fn parse(raw: &[u8]) -> Response {
@@ -256,14 +274,52 @@ pub fn parse(raw: &[u8]) -> Response {
         .unwrap()
         .parse()
         .unwrap();
-    let headers = lines
+    let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
+    let chunked = headers.iter().any(|(k, v): &(String, String)| {
+        k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
+    });
+    let body = if chunked {
+        dechunk(&raw[split + 4..])
+    } else {
+        raw[split + 4..].to_vec()
+    };
     Response {
         status,
         headers,
-        body: raw[split + 4..].to_vec(),
+        body,
+    }
+}
+
+/// Decodes as much of a `Transfer-Encoding: chunked` body as has arrived.
+pub fn dechunk(mut raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let Some(eol) = raw.windows(2).position(|w| w == b"\r\n") else {
+            return out;
+        };
+        let Ok(size) = usize::from_str_radix(
+            String::from_utf8_lossy(&raw[..eol])
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim(),
+            16,
+        ) else {
+            return out;
+        };
+        if size == 0 {
+            return out;
+        }
+        let start = eol + 2;
+        let end = (start + size).min(raw.len());
+        out.extend_from_slice(&raw[start..end]);
+        if start + size + 2 > raw.len() {
+            return out;
+        }
+        raw = &raw[start + size + 2..];
     }
 }
 

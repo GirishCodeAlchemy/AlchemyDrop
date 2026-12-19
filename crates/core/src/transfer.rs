@@ -321,6 +321,37 @@ impl Default for StreamConfig {
     }
 }
 
+/// Smallest and largest accepted `chunk_size`.
+pub const CHUNK_RANGE: (usize, usize) = (256 * 1024, 4 * 1024 * 1024);
+/// Smallest and largest accepted `queue_depth`.
+pub const QUEUE_RANGE: (usize, usize) = (2, 8);
+
+impl StreamConfig {
+    /// Defaults overridden by `ALCHEMYDROP_CHUNK_SIZE` (bytes, 256 KiB–4 MiB)
+    /// and `ALCHEMYDROP_QUEUE_DEPTH` (2–8). Out-of-range values are clamped;
+    /// unparsable values are ignored. Meant for benchmarking.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_values(
+            std::env::var("ALCHEMYDROP_CHUNK_SIZE").ok().as_deref(),
+            std::env::var("ALCHEMYDROP_QUEUE_DEPTH").ok().as_deref(),
+        )
+    }
+
+    /// [`from_env`](Self::from_env) with the raw values passed in.
+    #[must_use]
+    pub fn from_values(chunk: Option<&str>, depth: Option<&str>) -> Self {
+        let mut cfg = Self::default();
+        if let Some(n) = chunk.and_then(|v| v.trim().parse::<usize>().ok()) {
+            cfg.chunk_size = n.clamp(CHUNK_RANGE.0, CHUNK_RANGE.1);
+        }
+        if let Some(n) = depth.and_then(|v| v.trim().parse::<usize>().ok()) {
+            cfg.queue_depth = n.clamp(QUEUE_RANGE.0, QUEUE_RANGE.1);
+        }
+        cfg
+    }
+}
+
 /// Streams `len` bytes of `file` starting at `start`.
 ///
 /// * Reads happen on blocking threads using positional reads, never on async
@@ -412,6 +443,27 @@ mod tests {
         ] {
             assert!(preview_type(name).is_none(), "{name}");
         }
+    }
+
+    #[test]
+    fn stream_config_env_values_are_clamped() {
+        let d = StreamConfig::default();
+        let c = StreamConfig::from_values(None, None);
+        assert_eq!((c.chunk_size, c.queue_depth), (d.chunk_size, d.queue_depth));
+        let c = StreamConfig::from_values(Some("1048576"), Some("6"));
+        assert_eq!((c.chunk_size, c.queue_depth), (1 << 20, 6));
+        let c = StreamConfig::from_values(Some("1"), Some("1"));
+        assert_eq!(
+            (c.chunk_size, c.queue_depth),
+            (CHUNK_RANGE.0, QUEUE_RANGE.0)
+        );
+        let c = StreamConfig::from_values(Some("999999999999"), Some("99"));
+        assert_eq!(
+            (c.chunk_size, c.queue_depth),
+            (CHUNK_RANGE.1, QUEUE_RANGE.1)
+        );
+        let c = StreamConfig::from_values(Some("abc"), Some("-3"));
+        assert_eq!((c.chunk_size, c.queue_depth), (d.chunk_size, d.queue_depth));
     }
 
     #[test]

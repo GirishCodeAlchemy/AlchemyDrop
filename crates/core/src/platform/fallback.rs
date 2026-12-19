@@ -56,3 +56,6 @@ pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()>
     }
     Ok(())
 }
+
+/// Read-ahead hint; a no-op until M9.
+pub fn advise_sequential(_file: &File) {}

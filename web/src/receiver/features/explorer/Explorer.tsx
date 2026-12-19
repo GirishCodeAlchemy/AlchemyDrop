@@ -11,6 +11,7 @@ import { useSelection, useUi } from '../../app/stores';
 import { formatBytes, plural } from '../../lib/format';
 import { browseUrl, parentOf } from '../../lib/vpath';
 import { DownloadsPanel } from '../downloads/DownloadsPanel';
+import { useTransferEvents } from '../downloads/useTransferEvents';
 import { PreviewDrawer } from '../preview/PreviewDrawer';
 import { SearchBar } from '../search/SearchBar';
 import { SelectionBar } from '../selection/SelectionBar';
@@ -32,6 +33,7 @@ export function Explorer({ shareId, vpath, info }: ExplorerProps) {
   const ui = useUi();
   const { view, sort, searchText, searchScope, highlight, previewing } = ui;
   const queryClient = useQueryClient();
+  useTransferEvents(shareId, info?.features?.progress ?? false);
   const searching = searchText.trim() !== '';
 
   const list = useList({ shareId, path: vpath, sort: sort.key, order: sort.order });
@@ -248,6 +250,7 @@ export function Explorer({ shareId, vpath, info }: ExplorerProps) {
           siblings={viewEntries}
           onSelect={ui.openPreview}
           onClose={ui.closePreview}
+          hashAvailable={info?.features?.hash ?? false}
         />
       )}
     </div>

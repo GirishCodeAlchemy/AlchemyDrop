@@ -103,16 +103,21 @@ impl Sessions {
         Some(session.clone())
     }
 
-    /// Drops every session of a share (share stopped or removed).
+    /// Drops every session of a share (share stopped or removed) and returns
+    /// the ids of the sessions that were open.
     ///
     /// # Panics
     /// If the lock is poisoned by a panic in another thread.
     #[allow(clippy::expect_used)]
-    pub fn drop_share(&self, share_id: &str) {
-        self.map
-            .lock()
-            .expect("session store lock poisoned")
-            .retain(|_, s| s.share_id != share_id);
+    pub fn drop_share(&self, share_id: &str) -> Vec<String> {
+        let mut map = self.map.lock().expect("session store lock poisoned");
+        let ids: Vec<String> = map
+            .values()
+            .filter(|s| s.share_id == share_id)
+            .map(|s| s.id.clone())
+            .collect();
+        map.retain(|_, s| s.share_id != share_id);
+        ids
     }
 
     /// Number of open sessions.
