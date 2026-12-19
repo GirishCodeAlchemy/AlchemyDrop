@@ -16,16 +16,22 @@ use crate::{
     },
 };
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fmt,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
-    time::{Duration, Instant, SystemTime},
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, OnceLock, RwLock,
+    },
+    time::{Duration, SystemTime},
 };
 use subtle::ConstantTimeEq;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use ts_rs::TS;
 
 /// Public share slug (8 characters, `[A-Za-z0-9]`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -36,6 +42,12 @@ impl ShareId {
     #[must_use]
     pub fn generate() -> Self {
         Self(util::random_alnum(8))
+    }
+
+    /// Wraps an id received from a front-end (it is looked up, never trusted).
+    #[must_use]
+    pub fn from_text(id: impl Into<String>) -> Self {
+        Self(id.into())
     }
 
     /// The id as text.
@@ -76,6 +88,34 @@ pub struct ShareRoot {
     pub id: FileId,
 }
 
+/// Why a share ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StopReason {
+    /// The sender stopped it.
+    User,
+    /// The expiry deadline passed.
+    Expired,
+    /// The download limit was reached and the last in-flight download finished.
+    MaxDownloadsReached,
+    /// The program is exiting.
+    Shutdown,
+}
+
+impl StopReason {
+    /// Wire name (`user`, `expired`, `max_downloads_reached`, `shutdown`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Expired => "expired",
+            Self::MaxDownloadsReached => "max_downloads_reached",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
 /// Options for [`ShareRegistry::create`].
 #[derive(Debug, Clone, Default)]
 pub struct ShareOptions {
@@ -83,8 +123,10 @@ pub struct ShareOptions {
     pub password: Option<Redacted<String>>,
     /// Expire after this long.
     pub expires_in: Option<Duration>,
-    /// Stop after this many completed downloads (enforced in M4).
+    /// Stop after this many completed downloads.
     pub max_downloads: Option<u32>,
+    /// Free-form name shown to the sender.
+    pub label: Option<String>,
     /// Maximum number of indexed entries (default 1,000,000).
     pub index_cap: Option<usize>,
 }
@@ -120,21 +162,25 @@ pub enum ShareError {
     Password(String),
 }
 
+/// Settings the sender can change while the share runs.
+#[derive(Debug)]
+struct Settings {
+    password_phc: Option<String>,
+    expires_at: Option<Instant>,
+    expires_at_ms: Option<i64>,
+    max_downloads: Option<u32>,
+}
+
 /// An active share.
 #[derive(Debug)]
 pub struct Share {
     /// Public slug.
     pub id: ShareId,
     token_hash: [u8; 32],
-    password_phc: Option<String>,
     /// Shared roots (explicit, canonicalised).
     pub roots: Vec<ShareRoot>,
-    /// Monotonic expiry deadline.
-    pub expires_at: Option<Instant>,
-    /// Wall-clock expiry, for display.
-    pub expires_at_ms: Option<i64>,
-    /// Download limit (enforced in M4).
-    pub max_downloads: Option<u32>,
+    /// Name shown to the sender.
+    pub label: Option<String>,
     /// Creation time.
     pub created_at: SystemTime,
     /// Cancelled when the share is stopped or removed: in-flight streams abort.
@@ -143,17 +189,46 @@ pub struct Share {
     pub index: Arc<SearchIndex>,
     /// Sorted directory snapshots for fast paging.
     pub(crate) list_cache: vfs::ListCache,
+    settings: RwLock<Settings>,
+    stop_reason: OnceLock<StopReason>,
+    downloads_completed: AtomicU32,
+    downloads_in_flight: AtomicU32,
+    bytes_sent: AtomicU64,
 }
 
 fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
+/// What a finished download means for the share's download limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitState {
+    /// No limit, or the limit is not reached yet.
+    Open,
+    /// The limit is reached and downloads are still in flight.
+    Draining,
+    /// The limit is reached and nothing is in flight: the share must stop now.
+    Exhausted,
+}
+
 impl Share {
+    fn settings(&self) -> std::sync::RwLockReadGuard<'_, Settings> {
+        // A poisoned lock only means another thread panicked mid-read; the data is plain values.
+        self.settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn settings_mut(&self) -> std::sync::RwLockWriteGuard<'_, Settings> {
+        self.settings
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// True while the share has neither expired nor been stopped.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        !self.cancel.is_cancelled() && self.expires_at.is_none_or(|t| Instant::now() < t)
+        !self.cancel.is_cancelled() && self.expires_at().is_none_or(|t| Instant::now() < t)
     }
 
     /// Constant-time token check.
@@ -165,18 +240,132 @@ impl Share {
     /// Whether opening a session needs a password.
     #[must_use]
     pub fn password_required(&self) -> bool {
-        self.password_phc.is_some()
+        self.settings().password_phc.is_some()
     }
 
     /// Verifies `candidate` against the share password (CPU-heavy: call from a
     /// blocking context). Returns `true` if no password is set.
     #[must_use]
     pub fn verify_password(&self, candidate: &str) -> bool {
-        match &self.password_phc {
+        let phc = self.settings().password_phc.clone();
+        match phc {
             None => true,
             Some(phc) => Argon2::default()
                 .verify_password(candidate.as_bytes(), phc.as_str())
                 .is_ok(),
+        }
+    }
+
+    /// Replaces the password (`None` removes it). Hashing is CPU-heavy: call
+    /// from a blocking context. Existing sessions are unaffected.
+    ///
+    /// # Errors
+    /// [`ShareError::Password`] if hashing fails.
+    pub fn set_password(&self, password: Option<&str>) -> Result<(), ShareError> {
+        let phc = password
+            .filter(|p| !p.is_empty())
+            .map(hash_password)
+            .transpose()?;
+        self.settings_mut().password_phc = phc;
+        Ok(())
+    }
+
+    /// Monotonic expiry deadline, if any.
+    #[must_use]
+    pub fn expires_at(&self) -> Option<Instant> {
+        self.settings().expires_at
+    }
+
+    /// Wall-clock expiry in milliseconds since the Unix epoch, for display.
+    #[must_use]
+    pub fn expires_at_ms(&self) -> Option<i64> {
+        self.settings().expires_at_ms
+    }
+
+    /// Sets the expiry to `expires_in` from now (`None` removes it).
+    pub fn set_expiry(&self, expires_in: Option<Duration>) {
+        let mut s = self.settings_mut();
+        s.expires_at = expires_in.map(|d| Instant::now() + d);
+        s.expires_at_ms = expires_in.map(|d| util::unix_ms(SystemTime::now() + d));
+    }
+
+    /// The download limit, if any.
+    #[must_use]
+    pub fn max_downloads(&self) -> Option<u32> {
+        self.settings().max_downloads
+    }
+
+    /// Sets the download limit (`None` removes it).
+    pub fn set_max_downloads(&self, max: Option<u32>) {
+        self.settings_mut().max_downloads = max;
+    }
+
+    /// Why the share ended, once it has.
+    #[must_use]
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        self.stop_reason.get().copied()
+    }
+
+    /// Records why the share ends (first call wins).
+    pub fn set_stop_reason(&self, reason: StopReason) {
+        let _ = self.stop_reason.set(reason);
+    }
+
+    /// Completed whole-file and ZIP downloads (ranges and partials excluded).
+    #[must_use]
+    pub fn downloads_completed(&self) -> u32 {
+        self.downloads_completed.load(Ordering::SeqCst)
+    }
+
+    /// True once the download limit is reached: no *new* transfers are admitted.
+    #[must_use]
+    pub fn downloads_exhausted(&self) -> bool {
+        self.max_downloads()
+            .is_some_and(|max| self.downloads_completed() >= max)
+    }
+
+    /// Bytes handed to receivers by transfers that already ended.
+    #[must_use]
+    pub fn bytes_sent(&self) -> u64 {
+        self.bytes_sent.load(Ordering::Relaxed)
+    }
+
+    /// Adds the bytes of an ended transfer.
+    pub fn add_bytes_sent(&self, n: u64) {
+        self.bytes_sent.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Marks a whole-file or ZIP download as started (counts as in flight).
+    pub fn begin_download(&self) {
+        self.downloads_in_flight.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Marks a whole-file or ZIP download as ended; `completed` counts it
+    /// towards the limit. Returns what that means for the share.
+    pub fn end_download(&self, completed: bool) -> LimitState {
+        if completed {
+            self.downloads_completed.fetch_add(1, Ordering::SeqCst);
+        }
+        let left = self
+            .downloads_in_flight
+            .fetch_sub(1, Ordering::SeqCst)
+            .saturating_sub(1);
+        self.limit_state(left)
+    }
+
+    /// Re-evaluates the limit, e.g. after the sender lowered it.
+    #[must_use]
+    pub fn limit_state_now(&self) -> LimitState {
+        self.limit_state(self.downloads_in_flight.load(Ordering::SeqCst))
+    }
+
+    fn limit_state(&self, in_flight: u32) -> LimitState {
+        if !self.downloads_exhausted() {
+            LimitState::Open
+        } else if in_flight == 0 {
+            LimitState::Exhausted
+        } else {
+            LimitState::Draining
         }
     }
 }
@@ -297,27 +486,34 @@ impl ShareRegistry {
             .transpose()?;
 
         let token = util::random_token_128();
-        let now = Instant::now();
         let cancel = CancellationToken::new();
         let index = SearchIndex::new(
             roots.clone(),
             opts.index_cap.unwrap_or(DEFAULT_INDEX_CAP),
             cancel.clone(),
         );
+        let now = Instant::now();
         let share = Arc::new(Share {
             id: ShareId::generate(),
             token_hash: hash_token(&token),
-            password_phc,
             roots,
-            expires_at: opts.expires_in.map(|d| now + d),
-            expires_at_ms: opts
-                .expires_in
-                .map(|d| util::unix_ms(SystemTime::now() + d)),
-            max_downloads: opts.max_downloads,
+            label: opts.label.filter(|l| !l.trim().is_empty()),
             created_at: SystemTime::now(),
             cancel,
             index: Arc::clone(&index),
             list_cache: vfs::ListCache::default(),
+            settings: RwLock::new(Settings {
+                password_phc,
+                expires_at: opts.expires_in.map(|d| now + d),
+                expires_at_ms: opts
+                    .expires_in
+                    .map(|d| util::unix_ms(SystemTime::now() + d)),
+                max_downloads: opts.max_downloads,
+            }),
+            stop_reason: OnceLock::new(),
+            downloads_completed: AtomicU32::new(0),
+            downloads_in_flight: AtomicU32::new(0),
+            bytes_sent: AtomicU64::new(0),
         });
         index.start();
         self.shares
@@ -327,26 +523,43 @@ impl ShareRegistry {
         Ok((share, ShareToken(Redacted::new(token))))
     }
 
-    /// Looks up an active share. Expired or stopped shares are removed and
-    /// reported as absent.
+    /// Looks up an active share. Expired or stopped shares are reported as
+    /// absent (the admin scheduler removes them and tells the sender).
     ///
     /// # Panics
     /// If the registry lock is poisoned by a panic in another thread.
     #[must_use]
     #[allow(clippy::expect_used)]
     pub fn get(&self, id: &str) -> Option<Arc<Share>> {
-        let share = {
-            let map = self.shares.read().expect("share registry lock poisoned");
-            map.iter()
-                .find(|(k, _)| k.as_str() == id)
-                .map(|(_, v)| Arc::clone(v))
-        }?;
-        if share.is_active() {
-            Some(share)
-        } else {
-            self.remove(id);
-            None
-        }
+        let share = self.peek(id)?;
+        share.is_active().then_some(share)
+    }
+
+    /// Looks up a share even if it has expired but was not removed yet.
+    ///
+    /// # Panics
+    /// If the registry lock is poisoned by a panic in another thread.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn peek(&self, id: &str) -> Option<Arc<Share>> {
+        let map = self.shares.read().expect("share registry lock poisoned");
+        map.iter()
+            .find(|(k, _)| k.as_str() == id)
+            .map(|(_, v)| Arc::clone(v))
+    }
+
+    /// Every registered share (expired ones included until they are removed),
+    /// oldest first.
+    ///
+    /// # Panics
+    /// If the registry lock is poisoned by a panic in another thread.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    pub fn list(&self) -> Vec<Arc<Share>> {
+        let map = self.shares.read().expect("share registry lock poisoned");
+        let mut all: Vec<Arc<Share>> = map.values().cloned().collect();
+        all.sort_by_key(|s| s.created_at);
+        all
     }
 
     /// Stops and removes a share; in-flight streams are cancelled.
@@ -484,6 +697,7 @@ mod tests {
         assert!(share.verify_password("correct horse"));
         assert!(!share.verify_password("wrong"));
         assert!(!share
+            .settings()
             .password_phc
             .as_deref()
             .unwrap()

@@ -12,6 +12,8 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)
 )]
 
+pub mod admin_api;
+mod admin_fs;
 pub mod api;
 mod assets;
 pub mod dto;

@@ -10,7 +10,7 @@ Updated by the agent at the end of every phase. The newest entries go at the top
 | M1 | Share & browse (VFS, auth, Range) | ✅ done | `phase/m1-share-and-browse` | 2026-12-12 | see M1 notes below |
 | M2 | Receiver explorer UI | ✅ done | `phase/m2-explorer-ui` | 2026-12-12 | see M2 notes below |
 | M3 | Streaming ZIP & transfer performance | ✅ done (automated gate; LAN/manual items open) | `phase/m3-zip-and-performance` | 2026-12-18 | see M3 notes below |
-| M4 | AdminService, terminal UI, browser dashboard | ⬜ not started | | | |
+| M4 | AdminService, terminal UI, browser dashboard | ✅ done (automated gate; manual/LAN items open) | `phase/m4-admin-service-tui-dashboard` | 2026-12-19 | see M4 notes below |
 | M5 | Native window (`--ui`, Tauri) | ⬜ not started | | | |
 | M6 | `--tls` + receiver CLI (`alchemydrop get`) | ⬜ not started | | | |
 | M7 | Hardening & v1.0 macOS release | ⬜ not started | | | |
@@ -45,6 +45,21 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - 2026-12-12 · M2 · Dev profile compiles core/server at opt-level 2/1 so debug-build E2E perf is representative.
 - 2026-12-18 · M3 · ZIP writer is hand-rolled (STORED + Zip64 + data descriptors) so the exact `Content-Length` is a pure function of the plan; see ADR 0002 (`docs/adr/0002-hand-rolled-zip-writer.md`).
 - 2026-12-18 · M3 · Socket tuning (`TCP_NODELAY`, keep-alive, optional `SO_SNDBUF` via `ALCHEMYDROP_SNDBUF`, hyper buffer via env) is configurable; OS auto-tuning stays the default until a LAN benchmark proves a fixed value wins.
+- 2026-12-19 · M4 · `core::admin::AdminService` is the single sender-side seam (TUI, plain log, dashboard API; the window in M5). `ReceiverContext` stays the synchronous lifecycle engine (stop, kick, sign-out, limit accounting) and `AdminService` adds events, the expiry scheduler, keep-awake and DTO mapping, so the M1-M3 receiver code and tests were not rewritten. Front-ends never touch `ReceiverContext`; `cli/src/share.rs` is wiring only.
+- 2026-12-19 · M4 · Kick uses a per-session child `CancellationToken` under the share's token. The stop reason is stored on the share, so the receiver SSE sends `share_stopped{reason}`, `kicked` or `signed_out` and then closes the stream (the web client closes its `EventSource` so it does not reconnect with a dead cookie).
+- 2026-12-19 · M4 · Max-downloads counts only completed full-file and ZIP responses (range/partial never count), synchronously through the meter's finish hook (no event-bus lag). At the limit new downloads get 404, in-flight ones finish, then the share stops with `MaxDownloadsReached`.
+- 2026-12-19 · M4 · Passive expiry removal moved from `ShareRegistry::get` to the scheduler (one task, `tokio::time::sleep_until` on the nearest deadline, woken on changes), so a `ShareStopped` event is always emitted.
+- 2026-12-19 · M4 · Admin guards on the loopback listener: loopback peer, `Host` = `127.0.0.1:<port>`/`localhost:<port>` (else 421), `Origin` + `X-AlchemyDrop-Admin: 1` on every non-GET (else 403), `ad_admin` cookie (else 401). The dashboard link carries a 128-bit key in the URL fragment (`#t=`); the page exchanges it for the cookie and strips it. The key is reusable (same browser reloads) and never logged; the cookie set is capped at 16.
+- 2026-12-19 · M4 · The share link is a `ShareLink` newtype: `Debug` prints `Redacted(***)`, `Serialize` writes the URL, which is the explicit opt-in for the sender's own dashboard and terminal. `AccessLogEntry` has no field that could hold a token, cookie, session id or password; the JSONL file is created `0600` and written from a dedicated thread.
+- 2026-12-19 · M4 · `fs/suggest` is limited to the user's home folder, skips hidden entries and rejects `..`, NUL and relative prefixes.
+- 2026-12-19 · M4 · Keep-awake (`keepawake` crate) prevents **idle system sleep only** (display may still sleep) and is released 30 s after the last transfer ends. Verified on this Mac with `pmset -g assertions` (assertion appears during a download, is gone after the grace period).
+- 2026-12-19 · M4 · Deviation: the terminal-UI "screenshot" is a text snapshot, `docs/screenshots/m4-tui.txt`, produced from the same pure `render` function with ratatui's `TestBackend` and compared by a test (`UPDATE_SNAPSHOT=1` rewrites it). No PNG of a real terminal emulator was taken.
+- 2026-12-19 · M4 · Deviation: the QR code in the terminal UI is hidden below 40 rows (as specified) and also below 100 columns (it would not fit next to the header text).
+- 2026-12-19 · M4 · In plain-log mode (and in the TUI) the process keeps running after the share ends (expired, limit reached, stopped from the dashboard) until Ctrl+C / `q`, exactly like before M4; the screen/log says the share ended. Scripts that want to exit on expiry should use `timeout`/signals.
+- 2026-12-19 · M4 · `AdminService::{stop_share, stop_all, kick_session}` are `async` as the prompt specifies although they complete inline today; a targeted `#[allow(clippy::unused_async)]` with a comment documents why.
+- 2026-12-19 · M4 · Test hook: `ALCHEMYDROP_NO_BROWSER=1` stops `--browser` from launching a browser (the access address is printed instead). Used by the CLI tests and the Playwright admin spec.
+- 2026-12-19 · M4 · The shared dashboard code uses `document.execCommand('copy')` on a selected read-only input instead of `navigator.clipboard` (banned in `src/shared/**` by the secure-context lint rule); if the browser refuses, the link stays selected and a toast says to press Ctrl/Cmd+C.
+- 2026-12-19 · M4 · The Playwright admin spec runs on chromium only (`test.skip` for other browsers); like the rest of the E2E suite it is not part of `cargo xtask ci`.
 - 2026-12-12 · M2 · Playwright (`npm --prefix web run test:e2e`) is not part of `cargo xtask ci` (needs browsers + a debug binary); run it manually before releases.
 
 ## Benchmarks (summary; details in docs/benchmarks.md)
@@ -61,7 +76,7 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - [ ] M1 · Manual: iOS Safari browse + download; fill the real-browser rows of `docs/compat.md`.
 - [ ] M1 · Not measured: sender RSS with 4 concurrent large downloads (single-stream 2 GiB smoke test passes with < 32 MiB growth).
 - [ ] M1 · `fuzz/` targets compile (`cargo check --manifest-path fuzz/Cargo.toml`) but were not run: needs nightly + `cargo install cargo-fuzz`; run `cargo +nightly fuzz run fuzz_resolve -- -max_total_time=60` and `fuzz_range` locally.
-- [ ] M1 · `--max-downloads` is stored on the share but not enforced until M4.
+- [x] M1 · `--max-downloads` is stored on the share but not enforced until M4. (Enforced in M4.)
 - [ ] M2 · Manual: iOS Safari run of the explorer (touch, drawer, preview, download); update `docs/compat.md`.
 - [ ] M2 · Manual: Chrome Performance trace screenshot of scrolling the 50k-entry folder (automated check: first rows ≈0.9 s in a debug build, no long tasks).
 - [ ] M2 · Manual: 10 GB transfer from a second laptop.
@@ -70,6 +85,22 @@ Legend: ⬜ not started · 🟨 in progress · ✅ done · ⛔ blocked
 - [x] M3 · ADR numbers: the ZIP-writer ADR is 0002.
 - [ ] M3 · Loopback single-file is 553 MB/s on this M4 with the release binary (raw TcpStream loopback on the same box is 484 MB/s), below the 1.5 GB/s acceptance target. The loopback ceiling here is the OS/hardware, not the server; confirm on a second machine / LAN before closing.
 - [ ] M3 · Manual: LAN benchmark vs `iperf3` (wired + Wi-Fi), 5 GB mixed-folder ZIP from a second laptop in Chrome/Safari, Archive Utility / 7-Zip open checks, and the 10 × 20 GiB memory run (loopback `memory` scenario peaked at 122 MiB RSS, under the 150 MiB limit).
+
+- [ ] M4 · Manual: the laptop stays awake for a 30-minute transfer with the lid open and no input. Only the OS assertion was checked (`pmset -g assertions` shows `PreventUserIdleSystemSleep` while a download runs and releases 30 s after it ends); the 30-minute run was not done.
+- [ ] M4 · Manual: run `share --password --expire 15m`, connect two real receivers (phone + laptop), kick one, let it expire and watch both UIs; and `alchemydrop share . | tee log.txt` (the plain-log path is covered by an automated test, the `tee` run by hand was not done).
+- [ ] M4 · Manual: look at the terminal UI in a real terminal emulator (iTerm2/Terminal.app/tmux) and check `c` (OSC 52 copy) in each. The agent checked start, `q`, Ctrl+C, SIGTERM, dialogs and terminal restore through a pseudo-terminal only; panic restore relies on ratatui's panic hook and is not exercised by a test.
+- [ ] M4 · Not run: Playwright admin spec on webkit/mobile (chromium only); dashboard on iOS is not a use case (loopback only).
+- [ ] M4 · The dashboard "Copy link" uses `execCommand('copy')`, which is deprecated; replace it when the native window (M5) provides a clipboard command.
+- [ ] M4 · `--tls` is still rejected (M6), so the dashboard always shows "HTTP, unencrypted on your network".
+
+## M4 notes
+- New: `core::admin` (`AdminService`, DTOs with ts-rs, `AccessLogs` ring + JSONL sink, event translation, expiry scheduler), `core::power` (`PowerGuard` + `keepawake` backend), server `admin_api` (loopback router with the guards above) and `admin_fs` (path suggestions), CLI `tui/` (pure `Model` + `view::render` + key handling), `plain` (banner and log lines), `fmt`; web `shared/admin/*` (components + `AdminClient`), `admin/HttpAdminClient` and the sign-in gate; receiver messages for stop/expire/limit/kick/sign-out.
+- CLI: `--max-downloads`, `--access-log FILE`, `--no-tui`; `share` shows the terminal UI on a terminal, plain logs otherwise.
+- Stop latency (3 in-flight downloads, 20 runs, debug build, loopback): terminal path p50 23.2 ms / p95 29.2 ms, dashboard `DELETE` p50 21.1 ms / p95 25.0 ms (target < 1 s; asserted in `crates/server/tests/admin.rs`). In the Playwright admin flow the dashboard showed the stop 64 ms after the click (with a download in flight).
+- Tests: core 117 unit (13 AdminService incl. expiry/limits/kick/password, 4 power, access log, auth) + 7 index + 13 vfs; server 31 unit + 15 admin + 14 api + 10 explorer + 12 files + 10 http + 13 transfers + 1 logging + 1 memory; CLI 19 unit (TUI snapshot + key handling + log lines) + 14 integration; Vitest 92; Playwright chromium 26 passed (incl. the admin flow with axe) and 2 opt-in screenshot tests skipped.
+- Playwright admin flow (`web/e2e/admin.spec.ts`): starts `share --browser --no-tui`, opens the dashboard, creates a share from a folder (expiry + limit), opens it in a second browser context, holds a real slow 256 MiB download, sees it live, kicks (receiver sees the message, download is cut), changes the password with sign-out (receiver returns to the unlock form and gets back in), stops with a download running (confirmation, receiver sees "stopped", old link 404).
+- Screenshots: `docs/screenshots/m4-dashboard.png`, `docs/screenshots/m4-tui.txt`. Dashboard bundle: 99 KB gzipped (receiver 106 KB, budget 300 KB).
+- `cargo xtask ci` passes on macOS arm64 (fmt, web lint/typecheck/test/build, clippy `-D warnings`, tests, headless build, TS types in sync: 38 files).
 
 ## M3 notes
 - New: `core::{zip_stream, hash, meter}`, event bus in `core::events`, server `transfers` routes (ZIP, SSE events, hash, manifest), `xtask bench` (loopback + LAN modes), `docs/benchmarks.md`.

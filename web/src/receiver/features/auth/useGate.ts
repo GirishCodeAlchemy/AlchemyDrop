@@ -4,6 +4,7 @@ import type { ShareInfo } from '@shared/api/generated/ShareInfo';
 import { getInfo, openSession } from '../../api/client';
 import { ApiError, describeError } from '../../api/errors';
 import { connectionOf, useInfo, type Connection } from '../../api/hooks';
+import { useUi } from '../../app/stores';
 
 export type Phase =
   | 'checking' // deciding what to do
@@ -21,6 +22,8 @@ export interface Gate {
   message: string;
   submitPassword: (password: string) => Promise<void>;
   retry: () => void;
+  /** The sender signed this receiver out: back to the unlock form (or "session ended"). */
+  signedOut: () => void;
 }
 
 /** Reads `#k=<token>` once at load; the fragment itself is stripped after login. */
@@ -125,6 +128,12 @@ export function useGate(shareId: string): Gate {
   if (shareGone) effective = 'gone';
   else if (sessionGone) effective = token && info?.password_required ? 'password' : 'lost';
 
+  const signedOut = useCallback(() => {
+    useUi.getState().setEnded(null);
+    setMessage('The sender changed the password. Enter the new password to continue.');
+    setPhase(token ? 'password' : 'lost');
+  }, [token]);
+
   return {
     phase: effective,
     info,
@@ -135,5 +144,6 @@ export function useGate(shareId: string): Gate {
       setPhase('checking');
       setAttempt((n) => n + 1);
     },
+    signedOut,
   };
 }

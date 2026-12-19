@@ -7,7 +7,7 @@ import { UnlockForm } from '../features/auth/UnlockForm';
 import { parseLocation } from '../lib/vpath';
 import { Header } from './Header';
 import { useUrl } from './router';
-import { useUi } from './stores';
+import { useUi, type Ended } from './stores';
 
 function makeClient(): QueryClient {
   return new QueryClient({
@@ -42,8 +42,14 @@ function Routes() {
 function Share({ shareId, vpath }: { shareId: string; vpath: string }) {
   const gate = useGate(shareId);
   const init = useUi((s) => s.init);
-  const stopped = useUi((s) => s.stopped);
+  const ended = useUi((s) => s.ended);
+  const { signedOut } = gate;
   useEffect(() => init(shareId), [init, shareId]);
+  useEffect(() => {
+    if (ended === 'signed_out') signedOut();
+  }, [ended, signedOut]);
+
+  if (ended && ended !== 'signed_out') return <EndedPage why={ended} />;
 
   switch (gate.phase) {
     case 'checking':
@@ -79,13 +85,43 @@ function Share({ shareId, vpath }: { shareId: string; vpath: string }) {
     case 'ready':
       return (
         <div className="app-shell">
-          <Header info={gate.info} connection={stopped ? 'disconnected' : gate.connection} />
+          <Header info={gate.info} connection={gate.connection} />
           <main className="app-main">
             <Explorer shareId={shareId} vpath={vpath} info={gate.info} />
           </main>
         </div>
       );
   }
+}
+
+const ENDED_TEXT: Record<Exclude<Ended, 'signed_out'>, { title: string; body: string }> = {
+  stopped: {
+    title: 'This share has been stopped by the sender.',
+    body: 'Ask the sender for a new link if you still need the files.',
+  },
+  expired: {
+    title: 'This share has expired.',
+    body: 'Ask the sender for a new link if you still need the files.',
+  },
+  limit: {
+    title: 'This share has ended.',
+    body: 'The sender set a limit on downloads and it has been reached.',
+  },
+  kicked: {
+    title: 'You were disconnected by the sender.',
+    body: 'Ask the sender for a new link if you think this was a mistake.',
+  },
+};
+
+function EndedPage({ why }: { why: Exclude<Ended, 'signed_out'> }) {
+  const text = ENDED_TEXT[why];
+  return (
+    <main className="center-page">
+      <EmptyState title={text.title} role="alert">
+        {text.body}
+      </EmptyState>
+    </main>
+  );
 }
 
 function NotFoundPage() {

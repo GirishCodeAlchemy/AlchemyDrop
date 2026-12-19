@@ -4,6 +4,7 @@
 //! Slow subscribers never block producers: the channel keeps the last
 //! [`EVENT_CAPACITY`] events and a lagging subscriber simply skips ahead.
 
+use crate::share::StopReason;
 use std::net::IpAddr;
 use tokio::sync::broadcast;
 
@@ -126,6 +127,14 @@ pub enum Event {
         /// Wall time in milliseconds.
         duration_ms: u64,
     },
+    /// A share ended (stopped, expired, limit reached, shutdown). Emitted once,
+    /// after the share's `SessionClosed` events.
+    ShareStopped {
+        /// Share id.
+        share: String,
+        /// Why it ended.
+        reason: StopReason,
+    },
     /// A non-fatal problem the sender and the receiver should know about.
     Warning {
         /// Share id.
@@ -147,6 +156,7 @@ impl Event {
             | Self::TransferStarted { share, .. }
             | Self::TransferProgress { share, .. }
             | Self::TransferFinished { share, .. }
+            | Self::ShareStopped { share, .. }
             | Self::Warning { share, .. } => share,
         }
     }
@@ -161,6 +171,7 @@ impl Event {
             | Self::TransferProgress { session, .. }
             | Self::TransferFinished { session, .. } => Some(session),
             Self::Warning { session, .. } => session.as_deref(),
+            Self::ShareStopped { .. } => None,
         }
     }
 }

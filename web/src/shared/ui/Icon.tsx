@@ -30,6 +30,8 @@ const PATHS = {
   chevron: 'M9 6l6 6-6 6',
   lock: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
+  copy: 'M9 9h11v11H9zM5 15V4h11',
+  stop: 'M6 6h12v12H6z',
   info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5v.01',
 } as const;
 

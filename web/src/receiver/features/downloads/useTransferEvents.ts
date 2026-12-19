@@ -5,7 +5,7 @@ import type { TransferStartedEvent } from '@shared/api/generated/TransferStarted
 import type { WarningEvent } from '@shared/api/generated/WarningEvent';
 import { useToasts } from '@shared/ui';
 import { eventsUrl } from '../../api/client';
-import { useDownloads, useUi } from '../../app/stores';
+import { useDownloads, useUi, type Ended } from '../../app/stores';
 
 function parse<T>(e: Event): T | null {
   try {
@@ -17,8 +17,9 @@ function parse<T>(e: Event): T | null {
 
 /**
  * Subscribes to the sender's event stream (this session only) and feeds the downloads panel.
- * `EventSource` works in plain-HTTP contexts and reconnects by itself; the sender's
- * `share_stopped` event flips the connection pill to "Disconnected" immediately.
+ * `EventSource` works in plain-HTTP contexts and reconnects by itself. The sender's
+ * `share_stopped`, `kicked` and `signed_out` events end the session at once (the
+ * stream is closed so it does not reconnect with a dead cookie).
  */
 export function useTransferEvents(shareId: string, enabled: boolean): void {
   useEffect(() => {
@@ -42,10 +43,18 @@ export function useTransferEvents(shareId: string, enabled: boolean): void {
       const d = parse<WarningEvent>(e);
       if (d) useToasts.getState().show(d.message, 12_000);
     });
-    source.addEventListener('share_stopped', () => {
-      useUi.getState().setStopped(true);
+    const end = (why: Ended) => {
+      useUi.getState().setEnded(why);
       source.close();
+    };
+    source.addEventListener('share_stopped', (e) => {
+      const reason = parse<{ reason?: string }>(e)?.reason;
+      end(
+        reason === 'expired' ? 'expired' : reason === 'max_downloads_reached' ? 'limit' : 'stopped',
+      );
     });
+    source.addEventListener('kicked', () => end('kicked'));
+    source.addEventListener('signed_out', () => end('signed_out'));
     return () => source.close();
   }, [shareId, enabled]);
 }

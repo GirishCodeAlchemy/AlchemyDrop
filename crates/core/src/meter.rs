@@ -177,6 +177,7 @@ impl Meter {
             meter: Arc::clone(self),
             outcome: None,
             cancel,
+            on_finish: None,
         }
     }
 
@@ -284,14 +285,26 @@ async fn ticker(meter: Weak<Meter>) {
     }
 }
 
+/// Callback run once when a transfer ends, after `TransferFinished` was published.
+type FinishHook = Box<dyn FnOnce(&TransferInfo, &TransferOutcome) + Send>;
+
 /// One registered transfer. Ending is automatic: dropping the handle
 /// publishes `TransferFinished` exactly once.
-#[derive(Debug)]
 pub struct TransferHandle {
     info: Arc<TransferInfo>,
     meter: Arc<Meter>,
     outcome: Option<TransferOutcome>,
     cancel: CancellationToken,
+    on_finish: Option<FinishHook>,
+}
+
+impl std::fmt::Debug for TransferHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransferHandle")
+            .field("info", &self.info)
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TransferHandle {
@@ -310,6 +323,16 @@ impl TransferHandle {
     pub fn set_outcome(&mut self, outcome: TransferOutcome) {
         self.outcome = Some(outcome);
     }
+
+    /// Runs `hook` once when the transfer ends (access log, download limits).
+    /// It runs synchronously on the dropping thread, after `TransferFinished`
+    /// was published, so keep it short and non-blocking.
+    pub fn on_finish(
+        &mut self,
+        hook: impl FnOnce(&TransferInfo, &TransferOutcome) + Send + 'static,
+    ) {
+        self.on_finish = Some(Box::new(hook));
+    }
 }
 
 impl Drop for TransferHandle {
@@ -325,7 +348,10 @@ impl Drop for TransferHandle {
                 TransferOutcome::ClientAborted
             }
         });
-        self.meter.finish(&self.info, outcome);
+        self.meter.finish(&self.info, outcome.clone());
+        if let Some(hook) = self.on_finish.take() {
+            hook(&self.info, &outcome);
+        }
     }
 }
 

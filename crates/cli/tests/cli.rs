@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     process::{Child, Command as StdCommand, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -45,7 +46,6 @@ fn unimplemented_commands_exit_2_with_milestone() {
         (vec!["cert", "show"], "planned in M6"),
         (vec!["config", "get", "port"], "planned in M7"),
         (vec!["share", ".", "--tls"], "planned in M6"),
-        (vec!["share", ".", "--max-downloads", "3"], "planned in M4"),
         (vec!["share", ".", "--hash"], "planned in M3"),
     ] {
         let assert = bin().args(&args).assert().code(2);
@@ -91,7 +91,28 @@ fn explicit_busy_port_exits_4() {
 
 struct Sharing {
     child: Child,
+    /// The banner.
     lines: Vec<String>,
+    /// Everything printed after the banner (the plain log).
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Sharing {
+    /// Waits until a log line contains `needle` and returns it.
+    fn wait_for_log(&self, needle: &str, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(line) = self.log.lock().unwrap().iter().find(|l| l.contains(needle)) {
+                return line.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no log line with `{needle}`: {:?}",
+                self.log.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Drop for Sharing {
@@ -136,11 +157,16 @@ fn spawn_share(extra: &[&str]) -> Sharing {
         }
     }
     // Keep draining stdout so the child never blocks on a full pipe.
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&log);
     std::thread::spawn(move || {
-        let mut sink = Vec::new();
-        let _ = reader.read_to_end(&mut sink);
+        let mut line = String::new();
+        while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+            sink.lock().unwrap().push(line.trim_end().to_string());
+            line.clear();
+        }
     });
-    Sharing { child, lines }
+    Sharing { child, lines, log }
 }
 
 fn field<'a>(lines: &'a [String], label: &str) -> &'a str {
@@ -357,4 +383,71 @@ fn browser_mode_dashboard_is_loopback_only() {
     assert!(authority.starts_with("127.0.0.1:"), "{authority}");
     let (status, _) = http_get(authority, "/admin");
     assert_eq!(status, 200);
+}
+
+#[test]
+fn plain_log_tells_the_story_without_secrets() {
+    let sharing = spawn_share(&["--expire", "2s", "--max-downloads", "3"]);
+    assert!(field(&sharing.lines, "Limit:").contains('3'));
+    let (authority, path, token) = split_url(field(&sharing.lines, "URL:"));
+    let id = path.strip_prefix("s/").unwrap();
+    let (status, _) = http_post_json(
+        authority,
+        &format!("/api/s/{id}/session"),
+        &format!("{{\"token\":\"{token}\"}}"),
+    );
+    assert_eq!(status, 204);
+    let line = sharing.wait_for_log("receiver connected", Duration::from_secs(5));
+    assert!(line.contains("127.0.0.1"), "{line}");
+    sharing.wait_for_log("share ended: expired", Duration::from_secs(8));
+    let log = sharing.log.lock().unwrap().join("\n");
+    assert!(!log.contains(token), "the link secret must not be logged");
+}
+
+#[test]
+fn access_log_file_is_private_and_holds_json_lines() {
+    let dir = std::env::temp_dir().join(format!("ad-cli-access-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("access.jsonl");
+    let sharing = spawn_share(&["--access-log", file.to_str().unwrap()]);
+    let (authority, path, token) = split_url(field(&sharing.lines, "URL:"));
+    let id = path.strip_prefix("s/").unwrap();
+    let (status, _) = http_post_json(
+        authority,
+        &format!("/api/s/{id}/session"),
+        &format!("{{\"token\":\"{token}\"}}"),
+    );
+    assert_eq!(status, 204);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let text = loop {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        if text.contains("session_opened") || Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(text.contains("session_opened"), "{text:?}");
+    assert!(
+        !text.contains(token),
+        "the access log never holds the link secret"
+    );
+    for line in text.lines() {
+        assert!(line.starts_with('{') && line.ends_with('}'), "{line}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    drop(sharing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_download_limit_is_a_usage_error() {
+    bin()
+        .args(["share", ".", "--max-downloads", "0"])
+        .assert()
+        .code(2);
 }

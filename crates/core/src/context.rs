@@ -1,11 +1,12 @@
 //! Shared state of the receiver (LAN-facing) side.
 
 use crate::{
-    auth::{LoginLimiter, Sessions},
-    events::{Event, EventBus},
+    admin::access_log::{AccessAction, AccessLogEntry, AccessLogs, AccessOutcome},
+    auth::{LoginLimiter, Session, SessionEnd, Sessions},
+    events::{Event, EventBus, TransferKind, TransferOutcome},
     hash::HashService,
-    meter::Meter,
-    share::ShareRegistry,
+    meter::{Meter, TransferHandle},
+    share::{LimitState, Share, ShareRegistry, StopReason},
     transfer::StreamConfig,
     zip_stream::ZipJobs,
 };
@@ -70,6 +71,25 @@ pub struct ReceiverContext {
     pub hashes: Arc<HashService>,
     /// Planned ZIP archives.
     pub zips: ZipJobs,
+    /// What receivers did, per share.
+    pub access_log: AccessLogs,
+}
+
+/// Describes a transfer for [`ReceiverContext::begin_transfer`].
+#[derive(Debug, Clone, Copy)]
+pub struct TransferSpec<'a> {
+    /// File or ZIP.
+    pub kind: TransferKind,
+    /// Name shown in the sender UI (file or archive name).
+    pub label: &'a str,
+    /// Share-relative path (or archive name) for the access log.
+    pub vpath: &'a str,
+    /// Bytes that will be sent, if known.
+    pub total: Option<u64>,
+    /// First byte of a range request (0 otherwise).
+    pub range_start: u64,
+    /// A complete response (not a range): it counts towards `--max-downloads`.
+    pub full: bool,
 }
 
 impl ReceiverContext {
@@ -82,6 +102,7 @@ impl ReceiverContext {
             events,
             hashes: HashService::new(),
             zips: ZipJobs::new(),
+            access_log: AccessLogs::new(),
             registry: ShareRegistry::new(),
             sessions: Sessions::new(),
             login_limiter: LoginLimiter::with_per_minute(cfg.login_per_minute),
@@ -94,18 +115,128 @@ impl ReceiverContext {
         })
     }
 
-    /// Stops a share: cancels its streams and drops its sessions.
+    /// Stops a share on the sender's request. See [`Self::stop_share_with`].
     pub fn stop_share(&self, id: &str) -> bool {
-        let removed = self.registry.remove(id);
-        for session in self.sessions.drop_share(id) {
+        self.stop_share_with(id, StopReason::User)
+    }
+
+    /// Stops a share: records why, cancels its streams, ends its sessions and
+    /// publishes `SessionClosed` for each, then `ShareStopped`. Idempotent:
+    /// returns `false` when the share was already gone.
+    pub fn stop_share_with(&self, id: &str, reason: StopReason) -> bool {
+        let Some(share) = self.registry.peek(id) else {
+            return false;
+        };
+        share.set_stop_reason(reason);
+        if !self.registry.remove(id) {
+            return false;
+        }
+        for session in self.sessions.end_share(id, SessionEnd::ShareStopped) {
             self.events.emit(Event::SessionClosed {
                 share: id.to_string(),
-                session,
-                reason: "share_stopped".to_string(),
+                session: session.id,
+                reason: SessionEnd::ShareStopped.as_str().to_string(),
             });
         }
         self.zips.drop_share(id);
-        removed
+        self.access_log.drop_share(id);
+        self.events.emit(Event::ShareStopped {
+            share: id.to_string(),
+            reason,
+        });
+        true
+    }
+
+    /// Kicks one receiver: its session ends and only its transfers are cancelled.
+    pub fn kick_session(&self, session_id: &str) -> Option<Session> {
+        let session = self.sessions.kick(session_id)?;
+        self.events.emit(Event::SessionClosed {
+            share: session.share_id.clone(),
+            session: session.id.clone(),
+            reason: SessionEnd::Kicked.as_str().to_string(),
+        });
+        self.access_log.record(
+            &session.share_id,
+            AccessLogEntry::new(
+                session.ip,
+                &session.user_agent,
+                AccessAction::Kicked,
+                AccessOutcome::Ok,
+            ),
+        );
+        Some(session)
+    }
+
+    /// Ends every receiver session of a share; receivers must sign in again.
+    pub fn sign_out_share(&self, share_id: &str) -> usize {
+        let ended = self.sessions.end_share(share_id, SessionEnd::SignedOut);
+        for session in &ended {
+            self.events.emit(Event::SessionClosed {
+                share: share_id.to_string(),
+                session: session.id.clone(),
+                reason: SessionEnd::SignedOut.as_str().to_string(),
+            });
+        }
+        ended.len()
+    }
+
+    /// Registers a transfer with the meter under the session's cancellation
+    /// token (so a kick cuts exactly this receiver's streams) and wires up
+    /// what happens when it ends: bytes are credited to the share and the
+    /// session, the access log gets an entry, and a complete download counts
+    /// towards the share's download limit (stopping the share once the limit
+    /// is reached and nothing is in flight).
+    pub fn begin_transfer(
+        self: &Arc<Self>,
+        share: &Arc<Share>,
+        session: &Session,
+        spec: TransferSpec<'_>,
+    ) -> TransferHandle {
+        let mut handle = self.meter.begin(
+            share.id.as_str(),
+            &session.id,
+            spec.kind,
+            spec.label,
+            spec.total,
+            spec.range_start,
+            session.cancel.clone(),
+        );
+        if spec.full {
+            share.begin_download();
+        }
+        let ctx = Arc::clone(self);
+        let share = Arc::clone(share);
+        let session = session.clone();
+        let vpath = spec.vpath.to_string();
+        let (kind, full) = (spec.kind, spec.full);
+        handle.on_finish(move |info, outcome| {
+            let sent = info.sent();
+            share.add_bytes_sent(sent);
+            session.add_bytes(sent);
+            let action = match kind {
+                TransferKind::File => AccessAction::Download,
+                TransferKind::Zip => AccessAction::ZipDownload,
+            };
+            let result = match outcome {
+                TransferOutcome::Completed => AccessOutcome::Completed,
+                TransferOutcome::ClientAborted => AccessOutcome::Aborted,
+                TransferOutcome::Cancelled => AccessOutcome::Cancelled,
+                TransferOutcome::Error(_) => AccessOutcome::Error,
+            };
+            ctx.access_log.record(
+                share.id.as_str(),
+                AccessLogEntry::new(session.ip, &session.user_agent, action, result)
+                    .with_vpath(vpath)
+                    .with_bytes(sent),
+            );
+            if full
+                && share.end_download(matches!(outcome, TransferOutcome::Completed))
+                    == LimitState::Exhausted
+            {
+                ctx.stop_share_with(share.id.as_str(), StopReason::MaxDownloadsReached);
+            }
+        });
+        handle
     }
 }
 

@@ -10,10 +10,12 @@ use crate::{
     receiver::{authorize, blocking, set, ApiQuery},
 };
 use alchemydrop_core::{
-    context::ReceiverContext,
+    auth::SessionEnd,
+    context::{ReceiverContext, TransferSpec},
     events::{Event, TransferKind},
     hash::{HashKey, HashStatus},
     meter::MeterStream,
+    share::StopReason,
     transfer, util,
     vfs::{self, walk::Walker, EntryKind, Target, VfsError},
     zip_stream::{self, ZipError, ZipJob, ZipPlan},
@@ -44,6 +46,9 @@ pub async fn create_zip(
     req: Request,
 ) -> Result<Json<ZipResponse>, ApiError> {
     let (share, session) = authorize(&ctx, &share_id, req.headers(), addr)?;
+    if share.downloads_exhausted() {
+        return Err(ApiError::NotFound);
+    }
     let bytes = axum::body::to_bytes(req.into_body(), MAX_ZIP_BODY)
         .await
         .map_err(|_| ApiError::PayloadTooLarge)?;
@@ -98,6 +103,9 @@ pub async fn download_zip(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (share, session) = authorize(&ctx, &share_id, &headers, addr)?;
+    if share.downloads_exhausted() {
+        return Err(ApiError::NotFound);
+    }
     let job = ctx
         .zips
         .get(&zip_id, &session.id, &share_id)
@@ -137,20 +145,23 @@ pub async fn download_zip(
             message,
         });
     });
-    let handle = ctx.meter.begin(
-        &share_id,
-        &session.id,
-        TransferKind::Zip,
-        &job.name,
-        Some(size),
-        0,
-        share.cancel.clone(),
+    let handle = ctx.begin_transfer(
+        &share,
+        &session,
+        TransferSpec {
+            kind: TransferKind::Zip,
+            label: &job.name,
+            vpath: &job.name,
+            total: Some(size),
+            range_start: 0,
+            full: true,
+        },
     );
     let stream = zip_stream::stream_zip(
         Arc::clone(&job.plan),
         Arc::clone(&share),
         ctx.stream,
-        share.cancel.clone(),
+        session.cancel.clone(),
         Some(permit),
         warn,
     );
@@ -220,7 +231,9 @@ fn to_sse(event: &Event) -> Option<sse::Event> {
                 message: message.clone(),
             },
         ),
-        Event::SessionOpened { .. } | Event::SessionClosed { .. } => return None,
+        Event::SessionOpened { .. } | Event::SessionClosed { .. } | Event::ShareStopped { .. } => {
+            return None
+        }
     })
 }
 
@@ -233,7 +246,9 @@ pub async fn events(
 ) -> Result<Response, ApiError> {
     let (share, session) = authorize(&ctx, &share_id, &headers, addr)?;
     let mut rx = ctx.events.subscribe();
-    let cancel = share.cancel.clone();
+    let share_cancel = share.cancel.clone();
+    let session_cancel = session.cancel.clone();
+    let session_end = session.clone();
     let session_id = session.id;
     let (tx, out) = mpsc::channel::<Result<sse::Event, Infallible>>(64);
 
@@ -251,8 +266,21 @@ pub async fn events(
         beat.tick().await;
         loop {
             let item = tokio::select! {
-                () = cancel.cancelled() => {
-                    let _ = tx.send(Ok(sse::Event::default().event("share_stopped").data("{}"))).await;
+                biased;
+                // The share's own token is checked first: a stopped share also
+                // cancels every session below it.
+                () = share_cancel.cancelled() => {
+                    let reason = share.stop_reason().map_or("user", StopReason::as_str);
+                    let payload = serde_json::json!({ "reason": reason }).to_string();
+                    let _ = tx.send(Ok(sse::Event::default().event("share_stopped").data(payload))).await;
+                    return;
+                }
+                () = session_cancel.cancelled() => {
+                    let name = match session_end.end_reason() {
+                        Some(SessionEnd::SignedOut) => "signed_out",
+                        _ => "kicked",
+                    };
+                    let _ = tx.send(Ok(sse::Event::default().event(name).data("{}"))).await;
                     return;
                 }
                 () = tx.closed() => return,

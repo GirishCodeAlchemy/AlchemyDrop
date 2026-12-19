@@ -7,11 +7,14 @@
 mod cli;
 mod duration;
 mod error;
+mod fmt;
+mod plain;
 mod share;
+mod tui;
 
 use alchemydrop_core::redact::Redacted;
 use clap::Parser;
-use cli::{CertAction, Cli, Command, ConfigAction, LogFormat, NetArgs, ShareArgs};
+use cli::{CertAction, Cli, Command, ConfigAction, LogFormat, ShareArgs};
 use error::CliError;
 use share::{Mode, StartParams};
 use std::process::ExitCode;
@@ -59,7 +62,19 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CliError> {
 fn run(command: Command) -> Result<(), CliError> {
     match command {
         Command::Share(args) => run_share(args),
-        Command::Ui(net) => run_mode(Vec::new(), net, Mode::Ui, None, None),
+        Command::Ui(net) => run_mode(
+            StartParams {
+                paths: Vec::new(),
+                net,
+                with_admin: false,
+                password: None,
+                expires_in: None,
+                max_downloads: None,
+                access_log: None,
+            },
+            Mode::Ui,
+            false,
+        ),
         Command::Get(_) => Err(CliError::not_yet("`get`", "M6")),
         Command::Doctor => Err(CliError::not_yet("`doctor`", "M7")),
         Command::Cert { action } => Err(CliError::not_yet(
@@ -84,8 +99,8 @@ fn run_share(args: ShareArgs) -> Result<(), CliError> {
     if args.tls {
         return Err(CliError::not_yet("`--tls`", "M6"));
     }
-    if args.max_downloads.is_some() {
-        return Err(CliError::not_yet("`--max-downloads`", "M4"));
+    if args.max_downloads == Some(0) {
+        return Err(CliError::Usage("--max-downloads must be at least 1".into()));
     }
     if args.hash {
         return Err(CliError::not_yet("`--hash`", "M3"));
@@ -107,7 +122,16 @@ fn run_share(args: ShareArgs) -> Result<(), CliError> {
     } else {
         Mode::Terminal
     };
-    run_mode(args.paths, args.net, mode, password, expires_in)
+    let params = StartParams {
+        paths: args.paths,
+        net: args.net,
+        with_admin: mode == Mode::Browser,
+        password,
+        expires_in,
+        max_downloads: args.max_downloads,
+        access_log: args.access_log,
+    };
+    run_mode(params, mode, args.no_tui)
 }
 
 /// Reads the share password: prompted twice on a terminal (never echoed), or
@@ -137,37 +161,61 @@ fn prompt_password() -> Result<String, CliError> {
     Ok(password)
 }
 
-fn run_mode(
-    paths: Vec<std::path::PathBuf>,
-    net: NetArgs,
-    mode: Mode,
-    password: Option<Redacted<String>>,
-    expires_in: Option<std::time::Duration>,
-) -> Result<(), CliError> {
+fn run_mode(params: StartParams, mode: Mode, no_tui: bool) -> Result<(), CliError> {
     let runtime = build_runtime()?;
     let shutdown = CancellationToken::new();
-    let params = StartParams {
-        paths,
-        net,
-        with_admin: mode == Mode::Browser,
-        password,
-        expires_in,
-    };
 
     match mode {
-        Mode::Terminal | Mode::Browser => runtime.block_on(async {
-            let running = share::start(params, shutdown.clone()).await?;
-            if mode == Mode::Browser {
-                if let Some(url) = running.admin_url() {
-                    share::open_in_browser(url);
-                }
-            }
-            share::wait_for_stop(&shutdown).await;
-            running.drain().await;
-            Ok(())
-        }),
+        Mode::Terminal | Mode::Browser => {
+            runtime.block_on(run_terminal(params, mode, no_tui, &shutdown))
+        }
         Mode::Ui => run_ui(&runtime, params, &shutdown),
     }
+}
+
+/// True when the terminal UI can be drawn: both ends are a terminal.
+fn tui_available(no_tui: bool) -> bool {
+    use std::io::IsTerminal;
+    !no_tui && std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
+}
+
+/// `share` / `share --browser`: terminal UI on a terminal, log lines otherwise.
+async fn run_terminal(
+    params: StartParams,
+    mode: Mode,
+    no_tui: bool,
+    shutdown: &CancellationToken,
+) -> Result<(), CliError> {
+    let running = share::start(params, shutdown.clone()).await?;
+
+    // Ctrl+C / SIGTERM outside raw mode (plain output) end the program.
+    let signal_token = shutdown.clone();
+    tokio::spawn(async move {
+        share::wait_for_stop(&signal_token).await;
+        signal_token.cancel();
+    });
+
+    let startup = if mode == Mode::Browser {
+        running.dashboard().open().await.ok()
+    } else {
+        None
+    };
+    let result = if tui_available(no_tui) {
+        tui::run(&running, shutdown, startup).await
+    } else {
+        plain::print_banner(running.admin(), running.share_id(), running.dashboard_url());
+        if let Some(message) = startup {
+            println!("{message}");
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => {}
+            () = plain::run(running.admin().clone(), shutdown.clone()) => {}
+        }
+        Ok(())
+    };
+    shutdown.cancel();
+    running.drain().await;
+    result
 }
 
 /// `--ui`: the **main thread** belongs to the native window; the runtime keeps
@@ -178,7 +226,7 @@ fn run_ui(
     params: StartParams,
     shutdown: &CancellationToken,
 ) -> Result<(), CliError> {
-    let mut running = runtime.block_on(share::start(params, shutdown.clone()))?;
+    let running = runtime.block_on(share::start(params, shutdown.clone()))?;
 
     // Ctrl+C / SIGTERM in the launching terminal closes the window.
     let signal_token = shutdown.clone();
@@ -191,8 +239,10 @@ fn run_ui(
         Ok(()) => {}
         Err(alchemydrop_gui::GuiError::Unavailable(reason)) => {
             eprintln!("--ui unavailable: {reason}; falling back to --browser");
-            let url = runtime.block_on(running.ensure_admin())?;
-            share::open_in_browser(&url);
+            match runtime.block_on(running.dashboard().open()) {
+                Ok(message) => println!("{message}"),
+                Err(e) => eprintln!("{e}"),
+            }
             runtime.block_on(share::wait_for_stop(shutdown));
         }
         Err(e) => {
@@ -200,6 +250,7 @@ fn run_ui(
             return Err(CliError::Runtime(anyhow::Error::new(e)));
         }
     }
+    shutdown.cancel();
     runtime.block_on(running.drain());
     Ok(())
 }
@@ -216,13 +267,5 @@ fn run_ui(
         with_admin: true,
         ..params
     };
-    runtime.block_on(async {
-        let running = share::start(params, shutdown.clone()).await?;
-        if let Some(url) = running.admin_url() {
-            share::open_in_browser(url);
-        }
-        share::wait_for_stop(shutdown).await;
-        running.drain().await;
-        Ok(())
-    })
+    runtime.block_on(run_terminal(params, Mode::Browser, false, shutdown))
 }

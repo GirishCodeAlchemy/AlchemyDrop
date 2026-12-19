@@ -1,12 +1,13 @@
 //! Axum routers and the shared hardening middleware.
 
 use crate::{
+    admin_api::{self, AdminConfig},
     api::ApiError,
     assets::{self, AdminAssets, ReceiverAssets},
     dto::HealthResponse,
     guards, receiver, transfers,
 };
-use alchemydrop_core::context::ReceiverContext;
+use alchemydrop_core::{admin::AdminService, context::ReceiverContext};
 use axum::{
     extract::{Path, Request},
     http::{header, HeaderName, HeaderValue},
@@ -54,15 +55,15 @@ pub fn receiver_router(ctx: Arc<ReceiverContext>) -> Router {
         .with_state(ctx)
 }
 
-/// Router for the loopback-only admin listener.
-pub fn admin_router() -> Router {
-    Router::new()
+/// Router for the loopback-only admin listener: the dashboard pages and the
+/// admin API, guarded by loopback / `Host` / CSRF / cookie checks.
+pub fn admin_router(admin: AdminService, cfg: AdminConfig) -> Router {
+    let pages = Router::new()
         .route("/healthz", get(healthz))
         .route("/admin", get(admin_index))
         .route("/admin/", get(admin_index))
-        .route("/admin/assets/{*path}", get(admin_asset))
-        .fallback(|| async { ApiError::NotFound })
-        .layer(middleware::from_fn(harden))
+        .route("/admin/assets/{*path}", get(admin_asset));
+    admin_api::router(admin, cfg, pages).layer(middleware::from_fn(harden))
 }
 
 async fn healthz() -> Json<HealthResponse> {
@@ -105,7 +106,9 @@ async fn harden(req: Request, next: Next) -> Response {
     );
     headers.remove(header::STRICT_TRANSPORT_SECURITY);
     headers.remove(HeaderName::from_static("x-powered-by"));
-    if path.starts_with("/api/") && !headers.contains_key(header::CACHE_CONTROL) {
+    if (path.starts_with("/api/") || path.starts_with("/admin/api/"))
+        && !headers.contains_key(header::CACHE_CONTROL)
+    {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     let is_html = headers

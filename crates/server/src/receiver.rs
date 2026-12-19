@@ -5,8 +5,9 @@ use crate::{
     dto::{EntryDto, Features, ListResponse, RootInfo, SearchResponse, SessionRequest, ShareInfo},
 };
 use alchemydrop_core::{
+    admin::access_log::{AccessAction, AccessLogEntry, AccessOutcome},
     auth::{self, Session},
-    context::ReceiverContext,
+    context::{ReceiverContext, TransferSpec},
     events::{Event, TransferKind},
     meter::MeterStream,
     share::Share,
@@ -130,11 +131,31 @@ pub async fn session(
             .await
             .map_err(|_| ApiError::Internal)?;
         if !ok {
+            ctx.access_log.record(
+                &share_id,
+                AccessLogEntry::new(
+                    addr.ip(),
+                    &user_agent,
+                    AccessAction::PasswordFailed,
+                    AccessOutcome::Denied,
+                ),
+            );
             return Err(ApiError::InvalidPassword);
         }
     }
 
-    let session = ctx.sessions.create(&share_id, addr.ip(), &user_agent);
+    let session = ctx
+        .sessions
+        .create(&share_id, addr.ip(), &user_agent, &share.cancel);
+    ctx.access_log.record(
+        &share_id,
+        AccessLogEntry::new(
+            addr.ip(),
+            &user_agent,
+            AccessAction::SessionOpened,
+            AccessOutcome::Ok,
+        ),
+    );
     ctx.events.emit(Event::SessionOpened {
         share: share_id.clone(),
         session: session.id.clone(),
@@ -180,7 +201,7 @@ pub async fn info(
                 })
                 .collect(),
         );
-        info.expires_at = share.expires_at_ms;
+        info.expires_at = share.expires_at_ms();
         info.tls = Some(ctx.tls);
         info.features = Some(Features {
             zip: true,
@@ -228,7 +249,19 @@ pub async fn list(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<ListQuery>,
 ) -> Result<Json<ListResponse>, ApiError> {
-    let (share, _) = authorize(&ctx, &share_id, &headers, addr)?;
+    let (share, session) = authorize(&ctx, &share_id, &headers, addr)?;
+    if q.cursor.is_none() {
+        ctx.access_log.record(
+            &share_id,
+            AccessLogEntry::new(
+                session.ip,
+                &session.user_agent,
+                AccessAction::List,
+                AccessOutcome::Ok,
+            )
+            .with_vpath(q.path.clone()),
+        );
+    }
     let request = PageRequest {
         cursor: q.cursor,
         limit: q.limit,
@@ -438,6 +471,10 @@ async fn serve_file(
     mode: Mode,
 ) -> Result<Response, ApiError> {
     let (share, session) = authorize(ctx, share_id, headers, addr)?;
+    if share.downloads_exhausted() {
+        // The download limit is reached: only transfers already in flight may finish.
+        return Err(ApiError::NotFound);
+    }
     let share_for_open = Arc::clone(&share);
     let (resolved, file, meta) = blocking(move || {
         let Target::Node(resolved) = vfs::resolve(&share_for_open, &path)? else {
@@ -561,24 +598,42 @@ async fn serve_file(
         start,
         len,
         ctx.stream,
-        share.cancel.clone(),
+        session.cancel.clone(),
         Some(permit),
     );
     *res.body_mut() = match mode {
         Mode::Download { .. } => {
-            let handle = ctx.meter.begin(
-                share_id,
-                &session.id,
-                TransferKind::File,
-                &name,
-                Some(len),
-                start,
-                share.cancel.clone(),
+            // Only a complete response counts towards `--max-downloads`.
+            let handle = ctx.begin_transfer(
+                &share,
+                &session,
+                TransferSpec {
+                    kind: TransferKind::File,
+                    label: &name,
+                    vpath: &resolved.vpath,
+                    total: Some(len),
+                    range_start: start,
+                    full: status == StatusCode::OK,
+                },
             );
             Body::from_stream(MeterStream::new(stream, handle))
         }
         // Inline previews (including video range probing) are not "transfers".
-        Mode::Preview => Body::from_stream(stream),
+        Mode::Preview => {
+            if start == 0 {
+                ctx.access_log.record(
+                    share_id,
+                    AccessLogEntry::new(
+                        session.ip,
+                        &session.user_agent,
+                        AccessAction::Preview,
+                        AccessOutcome::Ok,
+                    )
+                    .with_vpath(resolved.vpath.clone()),
+                );
+            }
+            Body::from_stream(stream)
+        }
     };
     Ok(res)
 }

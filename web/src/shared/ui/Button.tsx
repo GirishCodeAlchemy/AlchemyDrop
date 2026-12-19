@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes } from 'react';
 import { Icon, type IconName } from './Icon';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'default' | 'primary' | 'ghost';
+  variant?: 'default' | 'primary' | 'ghost' | 'danger';
   icon?: IconName;
   /** Icon-only button: `aria-label` is required. */
   iconOnly?: boolean;
@@ -19,7 +19,13 @@ export function Button({
 }: ButtonProps) {
   const classes = [
     'btn',
-    variant === 'primary' ? 'btn-primary' : variant === 'ghost' ? 'btn-ghost' : '',
+    variant === 'primary'
+      ? 'btn-primary'
+      : variant === 'ghost'
+        ? 'btn-ghost'
+        : variant === 'danger'
+          ? 'btn-danger'
+          : '',
     iconOnly ? 'btn-icon' : '',
     className ?? '',
   ]

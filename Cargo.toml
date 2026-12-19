@@ -52,6 +52,8 @@ ts-rs = "12"
 webbrowser = "1"
 mime_guess = "2"
 assert_cmd = "2"
+ratatui = "0.30"
+keepawake = "0.6"
 
 [workspace.lints.rust]
 unused_must_use = "deny"

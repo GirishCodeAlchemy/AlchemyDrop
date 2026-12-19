@@ -348,3 +348,133 @@ pub struct WarningEvent {
     /// Human-readable message.
     pub message: String,
 }
+
+// ---------------------------------------------------------------------------
+// Admin API (loopback dashboard)
+// ---------------------------------------------------------------------------
+
+/// A JSON field that can be left alone, set, or cleared: absent = unchanged,
+/// `null` = clear, a value = set.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Patch<T> {
+    /// The field was not sent.
+    #[default]
+    Unchanged,
+    /// The field was sent as `null`.
+    Clear,
+    /// The field was sent with a value.
+    Set(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Option::<T>::deserialize(d)? {
+            Some(v) => Self::Set(v),
+            None => Self::Clear,
+        })
+    }
+}
+
+impl<T> Patch<T> {
+    /// Maps onto the core API's `Option<Option<U>>` convention.
+    pub fn into_option<U>(self, f: impl FnOnce(T) -> U) -> Option<Option<U>> {
+        match self {
+            Self::Unchanged => None,
+            Self::Clear => Some(None),
+            Self::Set(v) => Some(Some(f(v))),
+        }
+    }
+}
+
+/// Body of `POST /admin/api/session`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export)]
+pub struct AdminSessionRequest {
+    /// The admin token from the dashboard URL fragment (`#t=`).
+    pub token: String,
+}
+
+/// Body of `POST /admin/api/shares`.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, rename = "CreateShareRequest")]
+pub struct CreateShareBody {
+    /// Absolute paths of the files and folders to share.
+    pub paths: Vec<String>,
+    /// Require this password.
+    #[serde(default)]
+    #[ts(optional)]
+    pub password: Option<String>,
+    /// Stop after this many seconds.
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub expires_in_secs: Option<u64>,
+    /// Stop after this many completed downloads.
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_downloads: Option<u32>,
+    /// Name shown to the sender.
+    #[serde(default)]
+    #[ts(optional)]
+    pub label: Option<String>,
+}
+
+/// Body of `PATCH /admin/api/shares/:id`. Absent fields are left alone; `null`
+/// removes a setting.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[ts(export, rename = "ShareSettingsPatch")]
+pub struct ShareSettingsPatchBody {
+    /// New password, or `null` to remove it (applies to new sessions).
+    #[serde(default)]
+    #[ts(optional, type = "string | null")]
+    pub password: Patch<String>,
+    /// New expiry in seconds from now, or `null` for never.
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub expires_in_secs: Patch<u64>,
+    /// New download limit, or `null` for unlimited.
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub max_downloads: Patch<u32>,
+    /// Also sign out every current receiver.
+    #[serde(default)]
+    #[ts(optional)]
+    pub sign_out_receivers: Option<bool>,
+}
+
+/// Response of `POST /admin/api/shares`.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, rename = "ShareCreated")]
+pub struct ShareCreatedDto {
+    /// Public share id.
+    pub id: String,
+    /// Full share link including the secret `#k=` fragment.
+    pub url: String,
+    /// QR code of the link as an SVG document.
+    pub qr_svg: String,
+    /// What is shared.
+    pub roots: Vec<alchemydrop_core::admin::RootSummary>,
+    /// Expiry, milliseconds since the Unix epoch.
+    #[ts(optional, type = "number")]
+    pub expires_at: Option<i64>,
+}
+
+impl From<alchemydrop_core::admin::ShareCreated> for ShareCreatedDto {
+    fn from(c: alchemydrop_core::admin::ShareCreated) -> Self {
+        Self {
+            id: c.id.to_string(),
+            // The explicit conversion that exposes the secret link to the sender's dashboard.
+            url: c.url.expose().clone(),
+            qr_svg: c.qr_svg,
+            roots: c.roots,
+            expires_at: c.expires_at,
+        }
+    }
+}
+
+/// Response of `GET /admin/api/fs/suggest`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FsSuggestResponse {
+    /// Matching paths (folders end with `/`), at most 50.
+    pub paths: Vec<String>,
+}

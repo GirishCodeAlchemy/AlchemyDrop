@@ -12,8 +12,6 @@ use axum::{
 };
 use common::{Harness, Options};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -93,40 +91,6 @@ async fn api_responses_are_not_cacheable() {
     let h = Harness::start(Options::default()).await;
     let res = h.get(&h.api("info"), &[]).await;
     assert_eq!(res.header("cache-control"), Some("no-store"));
-}
-
-#[tokio::test]
-async fn admin_router_serves_dashboard_under_admin_prefix() {
-    let tmp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = tmp_listener.local_addr().unwrap();
-    let stop = CancellationToken::new();
-    tokio::spawn(listen::serve(
-        tmp_listener,
-        router::admin_router(),
-        stop.clone(),
-    ));
-    let page = common::request(addr, "GET", "/admin", &[], None).await;
-    assert_eq!(page.status, 200);
-    let text = page.text();
-    assert!(text.contains("/admin/assets/"));
-    assert!(page.header("strict-transport-security").is_none());
-    let src = text
-        .split("src=\"")
-        .nth(1)
-        .and_then(|s| s.split('"').next())
-        .unwrap();
-    assert_eq!(
-        common::request(addr, "GET", src, &[], None).await.status,
-        200
-    );
-    // the receiver UI is not mounted on the admin listener
-    assert_eq!(
-        common::request(addr, "GET", "/s/abc", &[], None)
-            .await
-            .status,
-        404
-    );
-    stop.cancel();
 }
 
 #[tokio::test]

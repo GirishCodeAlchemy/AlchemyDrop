@@ -19,6 +19,9 @@ import { DEFAULT_SORT, loadSort, saveSort, type SortPref } from './prefs';
 export type ViewMode = 'list' | 'grid';
 export type SearchScope = 'folder' | 'everywhere';
 
+/** Ways the sender can end a receiver's access. */
+export type Ended = 'stopped' | 'expired' | 'limit' | 'kicked' | 'signed_out';
+
 interface UiState {
   shareId: string | null;
   view: ViewMode;
@@ -30,8 +33,8 @@ interface UiState {
   /** vpath shown in the preview drawer, if open. */
   previewing: string | null;
   downloadsOpen: boolean;
-  /** The sender stopped sharing (SSE `share_stopped`). */
-  stopped: boolean;
+  /** Why this receiver lost the share (from the sender's event stream), if it did. */
+  ended: Ended | null;
   init: (shareId: string) => void;
   setView: (v: ViewMode) => void;
   setSort: (s: SortPref) => void;
@@ -41,7 +44,7 @@ interface UiState {
   openPreview: (vpath: string) => void;
   closePreview: () => void;
   toggleDownloads: () => void;
-  setStopped: (v: boolean) => void;
+  setEnded: (v: Ended | null) => void;
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -53,7 +56,7 @@ export const useUi = create<UiState>((set, get) => ({
   highlight: null,
   previewing: null,
   downloadsOpen: false,
-  stopped: false,
+  ended: null,
   init: (shareId) => {
     if (get().shareId !== shareId) set({ shareId, sort: loadSort(shareId) });
   },
@@ -69,7 +72,7 @@ export const useUi = create<UiState>((set, get) => ({
   openPreview: (previewing) => set({ previewing }),
   closePreview: () => set({ previewing: null }),
   toggleDownloads: () => set((s) => ({ downloadsOpen: !s.downloadsOpen })),
-  setStopped: (stopped) => set({ stopped }),
+  setEnded: (ended) => set({ ended }),
 }));
 
 interface SelectionStore {

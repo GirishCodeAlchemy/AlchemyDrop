@@ -1,21 +1,30 @@
-//! The `share` / `ui` flow: bind listeners, print the banner, serve until told
-//! to stop, then drain gracefully.
+//! The `share` / `ui` flow: bind listeners, create the share through
+//! [`AdminService`], and hand the service to a front-end (terminal UI, plain
+//! logs, browser dashboard or native window).
+//!
+//! This module is the *wiring* of the sender: it owns sockets and the
+//! receiver context. Front-ends (`tui`, `plain`, the dashboard, the window)
+//! only ever see the [`AdminService`] it builds (AGENTS.md §2.7).
 
 use crate::{cli::NetArgs, error::CliError};
 use alchemydrop_core::{
+    admin::{
+        AdminError, AdminService, CreateShareRequest, ServerInfo, ServerMode, ShareId, StopReason,
+    },
+    auth::AdminAuth,
     context::{self, ReceiverConfig, ReceiverContext},
     net::{self, LanInterface},
     redact::Redacted,
-    share::{ShareError, ShareOptions},
     transfer::StreamConfig,
 };
 use alchemydrop_server::{
+    admin_api::AdminConfig,
     listen::{self, PortRequest, DEFAULT_ADMIN_PORT, DEFAULT_LAN_PORT},
     router,
 };
 use anyhow::Context;
 use std::{
-    io::{self, IsTerminal},
+    io,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
@@ -51,55 +60,135 @@ pub struct StartParams {
     pub password: Option<Redacted<String>>,
     /// Optional share lifetime.
     pub expires_in: Option<Duration>,
+    /// Optional download limit.
+    pub max_downloads: Option<u32>,
+    /// Append every access-log entry to this file (JSONL, `0600`).
+    pub access_log: Option<PathBuf>,
+}
+
+/// A started dashboard listener.
+#[derive(Clone)]
+struct DashboardServer {
+    /// `http://127.0.0.1:<port>/admin`, without any secret.
+    url: String,
+    /// The same address with the admin token in the fragment.
+    login_url: Redacted<String>,
+}
+
+/// The loopback dashboard: its listener starts on demand (`--browser`, or the
+/// terminal UI's `b` key) and stops with the program.
+pub struct Dashboard {
+    admin: AdminService,
+    port: PortRequest,
+    auth: Arc<AdminAuth>,
+    token: Redacted<String>,
+    shutdown: CancellationToken,
+    state: tokio::sync::Mutex<Option<DashboardServer>>,
+    tasks: std::sync::Mutex<Vec<JoinHandle<io::Result<()>>>>,
+}
+
+impl Dashboard {
+    /// Starts the listener unless it is running.
+    async fn ensure(&self) -> Result<DashboardServer, CliError> {
+        let mut state = self.state.lock().await;
+        if let Some(server) = &*state {
+            return Ok(server.clone());
+        }
+        let listener = listen::bind_admin(self.port).await?;
+        let addr = listener
+            .local_addr()
+            .context("reading the bound admin address")?;
+        let url = format!("http://{addr}/admin");
+        let login_url = Redacted::new(format!("{url}#t={}", self.token.expose()));
+        let app = router::admin_router(
+            self.admin.clone(),
+            AdminConfig {
+                port: addr.port(),
+                auth: Arc::clone(&self.auth),
+                home: None,
+                shutdown: self.shutdown.clone(),
+            },
+        );
+        self.tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(tokio::spawn(listen::serve(
+                listener,
+                app,
+                self.shutdown.clone(),
+            )));
+        let server = DashboardServer { url, login_url };
+        *state = Some(server.clone());
+        Ok(server)
+    }
+
+    /// Starts the listener if needed and returns its address (no secret).
+    pub async fn url(&self) -> Result<String, CliError> {
+        Ok(self.ensure().await?.url)
+    }
+
+    /// Starts the listener if needed and opens the dashboard in the browser.
+    /// Returns a short message for the terminal UI's status line.
+    pub async fn open(&self) -> Result<String, String> {
+        let server = self.ensure().await.map_err(|e| e.to_string())?;
+        if open_in_browser(server.login_url.expose()) {
+            Ok(format!("Opened the dashboard: {}", server.url))
+        } else {
+            // Without a browser the full address (with the access key) is the only way in.
+            Ok(format!(
+                "Open this address in your browser: {}",
+                server.login_url.expose()
+            ))
+        }
+    }
+
+    fn take_tasks(&self) -> Vec<JoinHandle<io::Result<()>>> {
+        std::mem::take(
+            &mut *self
+                .tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 }
 
 /// Live servers and their tasks.
 pub struct Running {
     shutdown: CancellationToken,
     tasks: Vec<JoinHandle<io::Result<()>>>,
-    admin_url: Option<String>,
-    admin_port: Option<PortRequest>,
-    ctx: Arc<ReceiverContext>,
-    share_url: Option<String>,
+    admin: AdminService,
+    dashboard: Arc<Dashboard>,
+    dashboard_url: Option<String>,
+    share_id: Option<ShareId>,
 }
 
 impl Running {
-    /// The receiver-side state (shares, sessions).
-    #[allow(dead_code)] // consumed by the admin front-ends from M4 on
-    pub fn context(&self) -> &Arc<ReceiverContext> {
-        &self.ctx
+    /// The control API every front-end uses.
+    pub fn admin(&self) -> &AdminService {
+        &self.admin
     }
 
-    /// The full share URL including the secret fragment. Never log it.
-    #[allow(dead_code)] // consumed by the admin front-ends from M4 on
-    pub fn share_url(&self) -> Option<&str> {
-        self.share_url.as_deref()
+    /// The share created at startup, if any.
+    pub fn share_id(&self) -> Option<&ShareId> {
+        self.share_id.as_ref()
     }
 
-    /// URL of the admin dashboard, if the admin listener is running.
-    pub fn admin_url(&self) -> Option<&str> {
-        self.admin_url.as_deref()
+    /// URL of the dashboard (no secret in it) if it was started with the share.
+    pub fn dashboard_url(&self) -> Option<&str> {
+        self.dashboard_url.as_deref()
     }
 
-    /// Starts the admin listener if it is not running yet (used by the
-    /// `--ui` → browser fallback).
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-    pub async fn ensure_admin(&mut self) -> Result<String, CliError> {
-        if let Some(url) = &self.admin_url {
-            return Ok(url.clone());
-        }
-        let port = self
-            .admin_port
-            .unwrap_or(PortRequest::Preferred(DEFAULT_ADMIN_PORT));
-        let (url, task) = spawn_admin(port, self.shutdown.clone()).await?;
-        self.tasks.push(task);
-        self.admin_url = Some(url.clone());
-        Ok(url)
+    /// The dashboard, which can also be started later.
+    pub fn dashboard(&self) -> Arc<Dashboard> {
+        Arc::clone(&self.dashboard)
     }
 
-    /// Cancels everything and waits (bounded) for the servers to stop.
-    pub async fn drain(self) {
+    /// Stops sharing, cancels everything and waits (bounded) for the servers.
+    pub async fn drain(mut self) {
+        self.admin.stop_all(StopReason::Shutdown).await;
+        self.admin.close();
         self.shutdown.cancel();
+        self.tasks.extend(self.dashboard.take_tasks());
         let wait = async {
             for task in self.tasks {
                 match task.await {
@@ -115,8 +204,8 @@ impl Running {
     }
 }
 
-/// Validates paths, selects the interface, binds listeners, prints the banner
-/// and starts serving.
+/// Validates paths, selects the interface, binds listeners, creates the share
+/// and starts serving. Prints nothing: the front-end decides what to show.
 pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<Running, CliError> {
     for path in &params.paths {
         if !path.exists() {
@@ -137,46 +226,52 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
         .local_addr()
         .context("reading the bound LAN address")?;
 
+    let host = context::host_name();
     let ctx = ReceiverContext::new(ReceiverConfig {
-        host_name: context::host_name(),
+        host_name: host.clone(),
         tls: false,
-        allowed_hosts: context::allowed_hosts(
-            lan_addr.port(),
-            &context::host_name(),
-            &local_ips(lan_addr.ip()),
-        ),
+        allowed_hosts: context::allowed_hosts(lan_addr.port(), &host, &local_ips(lan_addr.ip())),
         login_per_minute: params.net.login_rate,
         heartbeat: context::DEFAULT_HEARTBEAT,
         max_transfers: context::DEFAULT_MAX_TRANSFERS,
         stream: StreamConfig::from_env(),
     });
+    let shown = display_addr(lan_addr);
+    let admin = AdminService::new(
+        Arc::clone(&ctx),
+        ServerInfo {
+            host,
+            iface: iface_label,
+            ip: shown.ip().to_string(),
+            port: shown.port(),
+            mode: ServerMode::Http,
+            tls_fingerprint: None,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+    );
+    if let Some(path) = &params.access_log {
+        admin
+            .enable_access_log_file(path)
+            .with_context(|| format!("opening the access log {}", path.display()))?;
+    }
 
-    let share_url = if params.paths.is_empty() {
+    let share_id = if params.paths.is_empty() {
         None
     } else {
-        let paths = params.paths.clone();
-        let opts = ShareOptions {
-            password: params.password.clone(),
-            expires_in: params.expires_in,
-            max_downloads: None,
-            index_cap: None,
-        };
-        let registry_ctx = Arc::clone(&ctx);
-        // Path checks, canonicalisation and password hashing are blocking work.
-        let created =
-            tokio::task::spawn_blocking(move || registry_ctx.registry.create(&paths, opts))
-                .await
-                .map_err(|e| CliError::Runtime(anyhow::anyhow!("share creation panicked: {e}")))?;
-        let (share, token) = created.map_err(share_error)?;
-        let shown = display_addr(lan_addr);
-        Some(format!(
-            "http://{shown}/s/{}#k={}",
-            share.id.as_str(),
-            token.expose()
-        ))
+        let created = admin
+            .create_share(CreateShareRequest {
+                paths: params.paths.clone(),
+                password: params.password.clone(),
+                expires_in: params.expires_in,
+                max_downloads: params.max_downloads,
+                label: None,
+            })
+            .await
+            .map_err(admin_error)?;
+        Some(created.id)
     };
 
-    let mut tasks = vec![tokio::spawn(listen::serve(
+    let tasks = vec![tokio::spawn(listen::serve(
         listener,
         router::receiver_router(Arc::clone(&ctx)),
         shutdown.clone(),
@@ -186,42 +281,34 @@ pub async fn start(params: StartParams, shutdown: CancellationToken) -> Result<R
         PortRequest::Preferred(DEFAULT_ADMIN_PORT),
         PortRequest::Explicit,
     );
-    let mut admin_url = None;
-    if params.with_admin {
-        let (url, task) = spawn_admin(admin_port, shutdown.clone()).await?;
-        tasks.push(task);
-        admin_url = Some(url);
-    }
-
-    print_banner(
-        &params,
-        &iface_label,
-        lan_addr,
-        share_url.as_deref(),
-        admin_url.as_deref(),
-    );
-
+    let (admin_auth, admin_token) = AdminAuth::generate();
+    let dashboard = Arc::new(Dashboard {
+        admin: admin.clone(),
+        port: admin_port,
+        auth: Arc::new(admin_auth),
+        token: admin_token,
+        shutdown: shutdown.clone(),
+        state: tokio::sync::Mutex::new(None),
+        tasks: std::sync::Mutex::new(Vec::new()),
+    });
+    let dashboard_url = if params.with_admin {
+        Some(dashboard.ensure().await?.url)
+    } else {
+        None
+    };
     Ok(Running {
         shutdown,
         tasks,
-        admin_url,
-        admin_port: Some(admin_port),
-        ctx,
-        share_url,
+        admin,
+        dashboard,
+        dashboard_url,
+        share_id,
     })
 }
 
-async fn spawn_admin(
-    port: PortRequest,
-    shutdown: CancellationToken,
-) -> Result<(String, JoinHandle<io::Result<()>>), CliError> {
-    let listener = listen::bind_admin(port).await?;
-    let addr = listener
-        .local_addr()
-        .context("reading the bound admin address")?;
-    let url = format!("http://{addr}/admin");
-    let task = tokio::spawn(listen::serve(listener, router::admin_router(), shutdown));
-    Ok((url, task))
+/// Maps control-API failures onto CLI errors (all runtime errors, exit 1).
+fn admin_error(e: AdminError) -> CliError {
+    CliError::Runtime(anyhow::Error::new(e))
 }
 
 /// Picks the address to bind and a human label for it.
@@ -254,11 +341,6 @@ fn resolve_bind(net_args: &NetArgs) -> Result<(IpAddr, String), CliError> {
     Ok((*ip, name.clone()))
 }
 
-/// Maps share-creation failures onto CLI errors (all runtime errors, exit 1).
-fn share_error(e: ShareError) -> CliError {
-    CliError::Runtime(anyhow::Error::new(e))
-}
-
 /// Addresses the Host-header allow-list should cover: the bound IP plus every
 /// private interface address.
 fn local_ips(bound: IpAddr) -> Vec<IpAddr> {
@@ -286,63 +368,6 @@ fn display_addr(addr: SocketAddr) -> SocketAddr {
     addr
 }
 
-fn print_banner(
-    params: &StartParams,
-    iface: &str,
-    lan: SocketAddr,
-    share_url: Option<&str>,
-    admin_url: Option<&str>,
-) {
-    println!("AlchemyDrop");
-    println!("  Items:     {}", params.paths.len());
-    println!("  Interface: {iface} ({})", lan.ip());
-    if let Some(url) = share_url {
-        println!("  URL:       {url}");
-        if let Some(d) = params.expires_in {
-            println!("  Expires:   in {}", humanize(d));
-        }
-        println!(
-            "  Password:  {}",
-            if params.password.is_some() {
-                "required"
-            } else {
-                "none (the link is the secret)"
-            }
-        );
-    }
-    if let Some(url) = admin_url {
-        println!("  Dashboard: {url}   (this computer only)");
-    }
-    println!("  Mode:      HTTP (unencrypted on the LAN)");
-    if let Some(url) = share_url {
-        if io::stdout().is_terminal() {
-            print_qr(url);
-        }
-    }
-    println!("Press Ctrl+C to stop.");
-}
-
-fn humanize(d: Duration) -> String {
-    let s = d.as_secs();
-    match s {
-        0..=119 => format!("{s}s"),
-        120..=7199 => format!("{} min", s / 60),
-        7200..=172_799 => format!("{} h", s / 3600),
-        _ => format!("{} days", s / 86_400),
-    }
-}
-
-fn print_qr(url: &str) {
-    use qrcode::{render::unicode, EcLevel, QrCode};
-    match QrCode::with_error_correction_level(url.as_bytes(), EcLevel::L) {
-        Ok(code) => {
-            let art = code.render::<unicode::Dense1x2>().quiet_zone(true).build();
-            println!("{art}");
-        }
-        Err(e) => tracing::debug!(error = %e, "could not render a QR code"),
-    }
-}
-
 /// Resolves when Ctrl+C / SIGTERM arrives or `shutdown` is cancelled.
 pub async fn wait_for_stop(shutdown: &CancellationToken) {
     #[cfg(unix)]
@@ -366,10 +391,16 @@ pub async fn wait_for_stop(shutdown: &CancellationToken) {
     }
 }
 
-/// Opens `url` in the default browser; prints it if that fails.
-pub fn open_in_browser(url: &str) {
+/// Opens `url` in the default browser. Returns `false` (and prints the
+/// address) when no browser could be launched, or when
+/// `ALCHEMYDROP_NO_BROWSER` is set (automated tests).
+pub fn open_in_browser(url: &str) -> bool {
+    if std::env::var_os("ALCHEMYDROP_NO_BROWSER").is_some() {
+        return false;
+    }
     if let Err(e) = webbrowser::open(url) {
         tracing::warn!(error = %e, "could not open a browser");
-        println!("Open this address in your browser: {url}");
+        return false;
     }
+    true
 }

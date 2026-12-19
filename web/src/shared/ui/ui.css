@@ -29,6 +29,14 @@
   background: var(--accent);
   filter: brightness(1.08);
 }
+.btn-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--surface);
+}
 .btn-ghost {
   border-color: transparent;
   background: transparent;

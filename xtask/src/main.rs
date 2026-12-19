@@ -175,20 +175,25 @@ fn generated_dir() -> PathBuf {
 fn export_types_into(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     let dir_str = dir.to_str().context("non-UTF-8 export path")?;
-    run(
-        &cargo_bin(),
-        &[
-            "test",
-            "-p",
-            "alchemydrop-server",
-            "--lib",
-            "--all-features",
-            "--",
-            "export_bindings",
-        ],
-        &root(),
-        &[("TS_RS_EXPORT_DIR", dir_str)],
-    )
+    // The DTOs live in two crates: the receiver/admin wire types in `server`,
+    // the control-plane types (`AdminEvent`, `ShareStatus`, …) in `core`.
+    for package in ["alchemydrop-server", "alchemydrop-core"] {
+        run(
+            &cargo_bin(),
+            &[
+                "test",
+                "-p",
+                package,
+                "--lib",
+                "--all-features",
+                "--",
+                "export_bindings",
+            ],
+            &root(),
+            &[("TS_RS_EXPORT_DIR", dir_str)],
+        )?;
+    }
+    Ok(())
 }
 
 fn read_dir_files(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {

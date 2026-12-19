@@ -95,7 +95,7 @@ beforeEach(() => {
     highlight: null,
     previewing: null,
     downloadsOpen: false,
-    stopped: false,
+    ended: null,
   });
 });
 
@@ -474,16 +474,54 @@ describe('transfers (ZIP, progress, SHA-256)', () => {
     expect(useDownloads.getState().items).toHaveLength(0);
   });
 
-  it('warnings from the sender become toasts and share_stopped flips the pill', async () => {
+  it('warnings from the sender become toasts', async () => {
     await openLive();
     const es = FakeEventSource.instances[0] as FakeEventSource;
     es.emit('warning', {
       message: '"a.txt" changed while the archive was being sent; re-download that file',
     });
     expect(await screen.findByText(/re-download that file/)).toBeInTheDocument();
-    es.emit('share_stopped', {});
-    expect(await screen.findByText('Disconnected')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['share_stopped', { reason: 'user' }, 'This share has been stopped by the sender.'],
+    ['share_stopped', { reason: 'expired' }, 'This share has expired.'],
+    ['share_stopped', { reason: 'max_downloads_reached' }, 'This share has ended.'],
+    ['kicked', {}, 'You were disconnected by the sender.'],
+  ])('%s %j shows a full-page message and closes the stream', async (event, data, text) => {
+    await openLive();
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    es.emit(event, data);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByRole('grid')).not.toBeInTheDocument();
     expect(es.closed).toBe(true);
+  });
+
+  it('signed_out returns to the unlock form and the new password gets back in', async () => {
+    let password: string | undefined;
+    let signedIn = 0;
+    fakeServer((url, init) => {
+      if (url.pathname.endsWith('/info')) return json(200, LIVE_INFO);
+      if (!url.pathname.endsWith('/session')) return undefined;
+      signedIn += 1;
+      password = (JSON.parse(String(init?.body)) as { password?: string }).password;
+      if (signedIn === 1) return new Response(null, { status: 204 });
+      return password === 'new-pass'
+        ? new Response(null, { status: 204 })
+        : json(401, { error: { code: 'password_required', message: 'x' } });
+    });
+    visit('/s/abc/browse#k=tok');
+    render(<App />);
+    await screen.findByRole('row', { name: /docs/ });
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    es.emit('signed_out', {});
+    const input = await screen.findByLabelText('Password');
+    expect(screen.getByText(/The sender changed the password/)).toBeInTheDocument();
+    expect(es.closed).toBe(true);
+    await userEvent.type(input, 'new-pass');
+    await userEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+    expect(await screen.findByRole('row', { name: /docs/ })).toBeInTheDocument();
+    expect(password).toBe('new-pass');
   });
 
   it('no event stream is opened when the sender does not offer progress', async () => {

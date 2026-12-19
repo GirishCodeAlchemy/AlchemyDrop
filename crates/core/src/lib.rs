@@ -2,6 +2,8 @@
 //!
 //! This crate contains everything that is not a UI or an HTTP framework:
 //!
+//! * [`admin`] — [`admin::AdminService`], the single control API of every sender front-end;
+//! * [`power`] — keep-awake while transfers run;
 //! * [`net`] — LAN interface discovery;
 //! * [`vfs`] — the sandboxed virtual file system (the only way to touch files);
 //! * [`share`] — shares, roots, tokens and passwords;
@@ -22,6 +24,7 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)
 )]
 
+pub mod admin;
 pub mod auth;
 pub mod context;
 pub mod events;
@@ -29,6 +32,7 @@ pub mod hash;
 pub mod meter;
 pub mod net;
 pub mod platform;
+pub mod power;
 pub mod redact;
 pub mod share;
 pub mod transfer;

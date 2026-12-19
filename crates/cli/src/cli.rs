@@ -117,6 +117,13 @@ pub struct ShareArgs {
     #[arg(long)]
     pub hash: bool,
 
+    /// Print log lines instead of the terminal UI (automatic when stdout is not a terminal).
+    #[arg(long)]
+    pub no_tui: bool,
+    /// Append every access-log entry to FILE as JSON lines (file mode 0600).
+    #[arg(long, value_name = "FILE")]
+    pub access_log: Option<PathBuf>,
+
     /// Network options.
     #[command(flatten)]
     pub net: NetArgs,
