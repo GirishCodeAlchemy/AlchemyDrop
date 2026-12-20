@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "ok": true,
+  "build": {
+    "version": "1.0.0",
+    "git_hash": "abc123def",
+    "build_date": "2026-12-19",
+    "features": "gui,tls",
+    "os": "Windows 11 Pro 23H2",
+    "arch": "x86_64"
+  },
+  "checks": [
+    {
+      "id": "interfaces",
+      "title": "Network interfaces",
+      "status": "ok",
+      "summary": "sharing on en0 (192.168.1.20)",
+      "fix": "Several interfaces qualify; use --iface NAME to pick another one.",
+      "details": [
+        "en0 192.168.1.20 (chosen, default route)",
+        "utun3 10.8.0.2 (looks like a VPN)"
+      ]
+    },
+    {
+      "id": "ports",
+      "title": "Ports",
+      "status": "ok",
+      "summary": "47800 and 47801 are free on 192.168.1.20 / 127.0.0.1",
+      "details": [
+        "192.168.1.20:47800 (receiver) is free",
+        "127.0.0.1:47801 (dashboard) is free"
+      ]
+    },
+    {
+      "id": "local_reachability",
+      "title": "Reachable on its own LAN address",
+      "status": "ok",
+      "summary": "this computer can connect to a listener on 192.168.1.20"
+    },
+    {
+      "id": "firewall",
+      "title": "Windows Defender Firewall",
+      "status": "warn",
+      "summary": "the active network is Public; Windows blocks incoming connections on Public networks, so other devices cannot reach a share on port 47800",
+      "fix": "switch the network to Private (Settings > Network & internet > Wi-Fi or Ethernet > the network > Network profile type > Private) if you trust it, or allow alchemydrop for Private networks in Windows Defender Firewall. AlchemyDrop never changes either for you.",
+      "details": [
+        "active network type: Public",
+        "Windows asks 'Allow access' the first time alchemydrop listens: tick Private networks. Do not tick Public networks.",
+        "doctor never changes a firewall rule or a network type."
+      ]
+    },
+    {
+      "id": "peer_reachability",
+      "title": "Other devices can reach this computer",
+      "status": "skip",
+      "summary": "not tested (it needs a second device)",
+      "fix": "Run `alchemydrop doctor --probe` and open the link it prints on a phone or another laptop."
+    },
+    {
+      "id": "disk_read",
+      "title": "Disk read speed",
+      "status": "skip",
+      "summary": "not tested",
+      "fix": "Run `alchemydrop doctor --disk /path/to/a/large/file` to measure it."
+    },
+    {
+      "id": "tls_identity",
+      "title": "TLS identity (--tls)",
+      "status": "ok",
+      "summary": "no certificate yet; one is created the first time you run `share --tls`",
+      "details": [
+        "will be stored in /home/u/.config/alchemydrop/identity"
+      ]
+    },
+    {
+      "id": "config",
+      "title": "Configuration",
+      "status": "ok",
+      "summary": "no config file (/home/u/.config/alchemydrop/config.toml would be used); built-in defaults apply",
+      "details": [
+        "iface = (default)",
+        "port = 48000"
+      ]
+    },
+    {
+      "id": "webview2",
+      "title": "WebView2 runtime (for --ui)",
+      "status": "warn",
+      "summary": "not found; --ui falls back to the browser dashboard",
+      "fix": "install the Evergreen WebView2 runtime from Microsoft (https://developer.microsoft.com/microsoft-edge/webview2/) or use --browser."
+    },
+    {
+      "id": "vpn_adapters",
+      "title": "VPN adapters",
+      "status": "warn",
+      "summary": "1 connected VPN adapter(s); other devices on the LAN may not reach a share bound to one",
+      "fix": "disconnect the VPN while sharing, or choose the Wi-Fi/Ethernet adapter with --iface.",
+      "details": [
+        "Ethernet 2 (TAP-Windows Adapter V9)"
+      ]
+    },
+    {
+      "id": "identity_permissions",
+      "title": "TLS identity folder permissions",
+      "status": "warn",
+      "summary": "other users of this computer can read the private key folder (BUILTIN\\Users)",
+      "fix": "keep the identity folder under your profile (the default) or remove those entries in the folder's Security tab; doctor does not change permissions."
+    },
+    {
+      "id": "versions",
+      "title": "Versions",
+      "status": "ok",
+      "summary": "alchemydrop 1.0.0 (abc123def, 2026-12-19), features: gui,tls, Windows 11 Pro 23H2 x86_64"
+    }
+  ]
+}

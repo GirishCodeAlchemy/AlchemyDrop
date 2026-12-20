@@ -4,11 +4,11 @@ Share files over the LAN. One laptop runs `alchemydrop share <folder>`; anyone o
 printed link in a browser (or runs `alchemydrop get`), browses, selects and downloads. Nothing is installed on the
 receiving computer and nothing leaves the local network: no cloud, no account, no telemetry, no update checks.
 
-> Internal tool, version 1.1.0 (macOS and Linux). See [`CHANGELOG.md`](CHANGELOG.md) for what is in it,
+> Internal tool, version 1.2.0 (macOS, Linux and Windows). See [`CHANGELOG.md`](CHANGELOG.md) for what is in it,
 > [`docs/PROGRESS.md`](docs/PROGRESS.md) for what has and has not been verified yet, and
 > [`plan.md`](plan.md) / [`docs/architecture.md`](docs/architecture.md) for the design.
 
-## Install (macOS and Linux)
+## Install (macOS, Linux and Windows)
 
 ```sh
 ALCHEMYDROP_RELEASE_BASE=https://<your-github-host>/<org>/alchemydrop/releases \
@@ -19,10 +19,29 @@ alchemydrop doctor
 
 `scripts/install.sh` detects the operating system and CPU, downloads the matching tarball and `SHA256SUMS` for the
 release, **verifies the checksum**, installs to `~/.local/bin` (change with `PREFIX=...`) and, on macOS, removes the
-quarantine flag. It needs no `sudo`. For a private repository export `GITHUB_TOKEN` first. `--version 1.1.0` picks a
+quarantine flag. It needs no `sudo`. For a private repository export `GITHUB_TOKEN` first. `--version 1.2.0` picks a
 release, `--uninstall` removes the binary. The macOS binary is ad-hoc signed only (not notarized): if you download the
 tarball in a browser instead, run `xattr -d com.apple.quarantine alchemydrop` once.
 Details and manual install: [user guide, share](docs/user-guide/share.md).
+
+### Windows 10 / 11 (x86_64)
+
+```powershell
+$env:ALCHEMYDROP_RELEASE_BASE = 'https://<your-github-host>/<org>/alchemydrop/releases'
+Invoke-WebRequest "$env:ALCHEMYDROP_RELEASE_BASE/latest/download/install.ps1" -OutFile install.ps1
+.\install.ps1
+alchemydrop --version; alchemydrop doctor
+```
+
+`scripts/install.ps1` downloads `alchemydrop-<ver>-windows-x86_64.zip` and `SHA256SUMS`, **verifies the checksum**,
+installs to `%LOCALAPPDATA%\Programs\AlchemyDrop`, adds that folder to your *user* PATH and removes the download mark.
+No administrator rights; `-Uninstall` removes it. The exe is **not code-signed**: a browser download shows SmartScreen
+("More info > Run anyway"), and the first share makes Windows ask to allow network access: tick **Private networks**.
+The window needs the WebView2 runtime (in Windows 11 and current Windows 10); without it `--ui` falls back to
+`--browser`. On Windows, hidden and system files, junctions, mount points, symlinks, `desktop.ini`, alternate data
+streams and DOS device names are never shared; OneDrive "cloud" files are shared and marked. The Windows build has so far
+only been compiled and fixture-tested on a Mac: open items are in [`docs/PROGRESS.md`](docs/PROGRESS.md), the manual
+matrix is [`docs/manual-tests/windows.md`](docs/manual-tests/windows.md).
 
 ### Linux: two flavours
 
@@ -77,16 +96,17 @@ Useful options: `--password` (prompted, never echoed) · `--expire 2h` · `--max
   and your organisation's data-classification rules.
 * The link carries a random token in the `#...` fragment (never sent in a request); it is exchanged once for a
   `HttpOnly` cookie bound to the receiver's IP address. Optional password (Argon2id), expiry, download limit, kick.
-* Only regular, non-hidden files are shared. **Dotfiles, macOS-hidden items and every symlink are always excluded**,
-  with no switch to turn that off. Every path goes through one resolver that rejects traversal.
+* Only regular, non-hidden files are shared. **Dotfiles, macOS-hidden items and every symlink are always excluded**
+  (on Windows also hidden/system files and every reparse point except cloud placeholders), with no switch to turn that off. Every path goes through one resolver that rejects traversal.
 * The sender listens on one private LAN address only. The management dashboard listens on `127.0.0.1` only.
   Requests from public addresses are refused. There is no UPnP and no outbound network use.
 * Secrets (tokens, passwords, cookies, private keys) are never logged. Limits protect the sender: request header
   size, body size, 256 concurrent connections, 64 sessions per share, timeouts for slow clients.
-* The release binary is ad-hoc signed, not Developer-ID signed or notarized, and your firewall or endpoint tool may
+* The release binary is ad-hoc signed on macOS (not Developer-ID signed or notarized) and unsigned on Windows, and your firewall or endpoint tool may
   react to a new unsigned program opening a port.
 
-The full self-review is in [docs/security-review-v1.0.md](docs/security-review-v1.0.md).
+The full self-review is in [docs/security-review-v1.0.md](docs/security-review-v1.0.md); the Windows addendum is
+[docs/security-review-v1.2.md](docs/security-review-v1.2.md).
 
 ## Limitations
 
@@ -95,9 +115,11 @@ The full self-review is in [docs/security-review-v1.0.md](docs/security-review-v
 * HTTP is unencrypted by default (see above); `--tls` uses a self-signed certificate, so browsers warn.
 * Browsers cannot resume a ZIP download. Use `alchemydrop get` for very large folders.
 * Plain-HTTP shares are not usable from some locked-down browsers that force HTTPS.
-* macOS (v1.0) and Linux (v1.1) are supported; Windows (v1.2) is planned. The Linux build has so far only been compiled
-  and fixture-tested on a Mac: the open items are in [`docs/PROGRESS.md`](docs/PROGRESS.md) and the manual matrix is
-  [`docs/manual-tests/linux.md`](docs/manual-tests/linux.md).
+* macOS (v1.0), Linux (v1.1) and Windows (v1.2) are supported. The Linux and Windows builds have so far only been
+  compiled and fixture-tested on a Mac: the open items are in [`docs/PROGRESS.md`](docs/PROGRESS.md) and the manual
+  matrices are [`docs/manual-tests/linux.md`](docs/manual-tests/linux.md) and
+  [`docs/manual-tests/windows.md`](docs/manual-tests/windows.md). The Windows exe is not code-signed, and Windows on
+  ARM runs the x86_64 build under emulation (no native ARM64 build yet).
 * On Linux, file names that are not valid UTF-8 are shared (shown with a replacement character, downloaded
   byte-exact), and names that differ only in case are separate files, so a ZIP of such a pair can collide when
   extracted on macOS or Windows. `alchemydrop get` saves bad bytes as `%XX`.
@@ -134,6 +156,7 @@ cargo run -p alchemydrop-cli -- share ./some-folder
 cargo xtask ci                           # fmt, web checks, clippy, tests, headless build, type sync, deny/audit
 cargo xtask dist [--target <triple>]     # release binary -> target/dist/
 sh scripts/test-install.sh               # install.sh against a locally served fake release (macOS + Linux flavours)
+# Windows (PowerShell): scripts\test-install.ps1, scripts\smoke-test.ps1 -Binary target\debug\alchemydrop.exe
 sh scripts/smoke-test.sh --ui-fallback target/debug/alchemydrop   # --version, doctor, share, healthz, get, --ui fallback
 cargo xtask dist --target x86_64-unknown-linux-musl --headless    # static headless build (needs musl-tools)
 cargo xtask verify-static target/dist/alchemydrop-x86_64-unknown-linux-musl
@@ -154,7 +177,7 @@ crates/gui     Tauri v2 window as a library (feature "gui")
 crates/cli     the `alchemydrop` binary (share, get, doctor, cert, config)
 xtask          cargo xtask {web, ci, gen-types, dist, verify-static, bench}
 fuzz           cargo-fuzz targets and seed corpora
-scripts        install.sh, its test, and the per-binary smoke test
+scripts        install.sh / install.ps1, their tests, and the per-binary smoke tests
 web            React + TS + Vite: receiver / admin / desktop bundles
 docs           user guides, architecture, security review, PROGRESS.md, ADRs, phase prompts
 ```

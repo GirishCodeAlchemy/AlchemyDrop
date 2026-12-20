@@ -61,12 +61,24 @@ pub enum ListenError {
     },
 }
 
+/// Binds one address. On Windows the port is taken exclusively
+/// (`SO_EXCLUSIVEADDRUSE`, see `platform::bind_exclusive`).
+#[cfg_attr(windows, allow(clippy::unused_async))] // only the non-Windows branch awaits
+async fn bind_one(addr: SocketAddr) -> io::Result<TcpListener> {
+    #[cfg(windows)]
+    {
+        TcpListener::from_std(alchemydrop_core::platform::bind_exclusive(addr)?)
+    }
+    #[cfg(not(windows))]
+    {
+        TcpListener::bind(addr).await
+    }
+}
+
 async fn bind_with(ip: IpAddr, port: PortRequest) -> Result<TcpListener, ListenError> {
     let attempt = |p: u16| async move {
         let addr = SocketAddr::new(ip, p);
-        TcpListener::bind(addr)
-            .await
-            .map_err(|source| (addr, source))
+        bind_one(addr).await.map_err(|source| (addr, source))
     };
     match port {
         PortRequest::Explicit(p) => attempt(p).await.map_err(|(addr, source)| {

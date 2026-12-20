@@ -37,6 +37,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 webbrowser.workspace = true
 
+[build-dependencies]
+# Icon, version information and manifest of alchemydrop.exe (already in the
+# tree through tauri-build). Only used when building on Windows.
+tauri-winres = "0.3"
+
 [dev-dependencies]
 assert_cmd.workspace = true
 sha2.workspace = true

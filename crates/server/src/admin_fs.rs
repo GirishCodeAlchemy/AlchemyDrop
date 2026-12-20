@@ -103,10 +103,11 @@ pub fn suggest(home: &Path, prefix: &str) -> Result<Vec<String>, SuggestError> {
         if !name_str.to_lowercase().starts_with(&wanted) {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if !vfs::is_shareable(&meta, &name) {
+        if !vfs::is_shareable(&path, &meta, &name) {
             continue;
         }
         found.push((meta.is_dir(), name_str.to_string()));

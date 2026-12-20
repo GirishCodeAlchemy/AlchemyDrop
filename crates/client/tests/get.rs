@@ -763,3 +763,53 @@ async fn parallel_segments_beat_a_single_stream_on_a_slow_link() {
         "expected at least 1.3x: single {single:?} vs parallel {parallel:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Windows only (M9). Written on macOS and cross-compiled, never run there.
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_junction_in_the_output_directory_is_never_followed() {
+    let s = Server::start(ServerOptions::default()).await;
+    let out = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    // `mklink /J` needs neither admin rights nor Developer Mode.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(out.path().join("share"))
+        .arg(outside.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J failed");
+    let (res, _) = get(&s.url(), out.path(), |o| o.verify = false).await;
+    let summary = res.unwrap();
+    assert!(
+        summary.files_failed > 0,
+        "every file under the junction must fail"
+    );
+    assert_eq!(
+        fs::read_dir(outside.path()).unwrap().count(),
+        0,
+        "nothing escaped through the junction"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn output_paths_longer_than_260_characters_work() {
+    use alchemydrop_core::platform::winrules::verbatim_path;
+    let s = Server::start(ServerOptions::default()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut out = tmp.path().to_path_buf();
+    for _ in 0..8 {
+        out.push("d".repeat(40));
+    }
+    assert!(out.as_os_str().len() > 320);
+    let out = std::path::PathBuf::from(verbatim_path(&out.display().to_string()));
+    let expected = expected_hashes(&s.root);
+    let (res, _) = get(&s.url(), &out, |_| {}).await;
+    let summary = res.unwrap();
+    assert_eq!(summary.files_failed, 0, "{:?}", summary.failures);
+    assert_eq!(received(&out), expected, "byte-exact below a long path");
+}

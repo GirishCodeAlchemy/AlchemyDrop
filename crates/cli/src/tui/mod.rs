@@ -275,6 +275,11 @@ async fn perform(
             Err(e) => format!("Could not remove the receiver: {e}"),
         },
         Action::CopyUrl => match &m.status {
+            Some(_) if !crate::term::osc52_likely(cfg!(windows), &crate::term::process_env) => {
+                // The legacy Windows console ignores OSC 52; say so instead of
+                // pretending the copy worked.
+                "This console cannot copy for you: select the URL above with the mouse and copy it, or use Windows Terminal.".to_string()
+            }
             Some(status) => {
                 copy_to_clipboard(status.summary.url.expose());
                 "Copied the URL (needs a terminal that supports OSC 52).".to_string()

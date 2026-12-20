@@ -56,6 +56,92 @@ fn main() {
         features.join(",")
     };
     println!("cargo:rustc-env=ALCHEMYDROP_FEATURES={features}");
+
+    embed_windows_resources();
+}
+
+/// The application manifest of `alchemydrop.exe`:
+///
+/// * Common Controls 6, which the native dialogs of the window need (without
+///   it the program fails to start with `STATUS_ENTRYPOINT_NOT_FOUND`);
+/// * the Windows 10/11 compatibility entry (no legacy compatibility shims);
+/// * long-path awareness, so paths over 260 characters work everywhere.
+///
+/// It is not marked `requireAdministrator`: AlchemyDrop never needs elevation.
+const WINDOWS_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+    </dependentAssembly>
+  </dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings xmlns:ws2="http://schemas.microsoft.com/SMI/2016/WindowsSettings">
+      <ws2:longPathAware>true</ws2:longPathAware>
+    </windowsSettings>
+  </application>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#;
+
+/// Adds the icon, the version information and the manifest to
+/// `alchemydrop.exe` (Windows targets only).
+///
+/// The resource compiler is the Windows SDK's `rc.exe`, so this only runs when
+/// the build itself runs on Windows. A cross build from another system skips
+/// it with a warning (the binary is complete but has no icon or manifest;
+/// release builds are made on Windows).
+fn embed_windows_resources() {
+    println!("cargo:rerun-if-changed=../gui/icons/icon.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    if !cfg!(windows) {
+        println!(
+            "cargo:warning=cross build for Windows: icon, version information and manifest are not embedded"
+        );
+        return;
+    }
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u64>().unwrap_or(0));
+    let (major, minor, patch) = (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    );
+    let packed = (major << 48) | (minor << 32) | (patch << 16);
+    let mut res = tauri_winres::WindowsResource::new();
+    // 32512 is the id the window toolkit looks up for the window icon.
+    res.set_icon_with_id("../gui/icons/icon.ico", "32512")
+        .set_manifest(WINDOWS_MANIFEST)
+        .set_version_info(tauri_winres::VersionInfo::FILEVERSION, packed)
+        .set_version_info(tauri_winres::VersionInfo::PRODUCTVERSION, packed)
+        .set("FileVersion", &version)
+        .set("ProductVersion", &version)
+        .set("ProductName", "AlchemyDrop")
+        .set(
+            "FileDescription",
+            "AlchemyDrop: share files over your local network",
+        )
+        .set("InternalName", "alchemydrop")
+        .set("OriginalFilename", "alchemydrop.exe")
+        .set("CompanyName", "AlchemyDrop");
+    if let Err(error) = res.compile() {
+        // A missing resource compiler must not hide the real problem.
+        println!("cargo:warning=could not embed the Windows resources: {error}");
+        std::process::exit(1);
+    }
 }
 
 fn git_hash() -> Option<String> {

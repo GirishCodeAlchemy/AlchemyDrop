@@ -65,12 +65,21 @@ the window (Tauri commands) are thin adapters, so behaviour is tested once in co
 
 The control-by-control review is [`security-review-v1.0.md`](security-review-v1.0.md).
 
+## Platform layer (`core::platform`)
+
+The only module with `unsafe`. `unix.rs` and `windows.rs` expose the same functions (hidden flag, file identity,
+no-follow open, positional read, cloud flag, read-ahead hint). The *rules* live in `winrules.rs` (Windows naming and
+attribute policy) and `linux.rs` (parsers) as pure code compiled on every OS and tested with fixtures. `vfs` asks the
+platform layer for facts and applies one `is_shareable` decision to listing, search, ZIP, manifest and serving
+(ADR 0008 for the Windows rules).
+
 ## Diagnostics (`doctor`)
 
 `cli/src/doctor/`: `system.rs` gathers facts (interfaces, ports, firewall command output, files), `checks.rs` is a pure
 function from `Facts` to results (unit-tested with injected facts), `probe.rs` runs the optional peer probe,
 `disk.rs` the bounded read test, `model.rs` the report (text and the versioned JSON schema, snapshot-tested).
-It never changes system settings.
+It never changes system settings. On Windows `doctor/windows.rs` parses `netsh`, `ipconfig`, `icacls` and `reg query`
+output (English only; the parsers are pure and fixture-tested) and `system.rs` runs the tools read-only with a time limit.
 
 ## Build and release
 
@@ -80,6 +89,6 @@ It never changes system settings.
 * `build.rs` stamps `alchemydrop --version` with the git hash, build date (honours `SOURCE_DATE_EPOCH`) and features.
 * `.github/workflows/release.yml`: tag `v*` -> build both macOS targets -> `lipo` universal -> `strip` -> ad-hoc
   `codesign -s -` -> tarball -> `SHA256SUMS` -> GitHub Release with the CHANGELOG section. Linux (M8) and Windows (M9)
-  are extra matrix rows.
+  are extra matrix rows (Windows: `windows-2022`, static CRT, zip, `scripts/install.ps1`; ADR 0009).
 * `scripts/install.sh` installs a release after verifying its checksum; `scripts/test-install.sh` tests it against a
   locally served fake release. Fuzz targets live in `fuzz/` and run in the `fuzz` CI job.

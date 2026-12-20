@@ -42,16 +42,97 @@ pub struct SystemPower;
 
 impl PowerBackend for SystemPower {
     fn acquire(&self) -> Result<Box<dyn PowerHold>, String> {
-        keepawake::Builder::default()
-            .display(false)
-            .idle(true)
-            .sleep(false)
-            .reason("AlchemyDrop is transferring files")
-            .app_name("AlchemyDrop")
-            .app_reverse_domain("com.alchemydrop.cli")
-            .create()
-            .map(|hold| Box::new(hold) as Box<dyn PowerHold>)
-            .map_err(|e| e.to_string())
+        #[cfg(windows)]
+        {
+            // `SetThreadExecutionState` belongs to the calling *thread*: the
+            // request ends when that thread exits and cannot be cancelled from
+            // another one. `PowerGuard` acquires on whatever worker calls it
+            // and releases from a timer task, so the request lives on a
+            // dedicated long-lived thread instead (M9).
+            PinnedHold::spawn("alchemydrop-keepawake", create_keepawake)
+                .map(|hold| Box::new(hold) as Box<dyn PowerHold>)
+        }
+        #[cfg(not(windows))]
+        {
+            create_keepawake().map(|hold| Box::new(hold) as Box<dyn PowerHold>)
+        }
+    }
+}
+
+/// Asks the OS to prevent idle sleep (not display sleep) until dropped.
+fn create_keepawake() -> Result<keepawake::KeepAwake, String> {
+    keepawake::Builder::default()
+        .display(false)
+        .idle(true)
+        .sleep(false)
+        .reason("AlchemyDrop is transferring files")
+        .app_name("AlchemyDrop")
+        .app_reverse_domain("com.alchemydrop.cli")
+        .create()
+        .map_err(|e| e.to_string())
+}
+
+/// A value that is created on, lives on and is dropped on **one dedicated
+/// thread**, for OS resources that are tied to the thread that made them
+/// (Windows `SetThreadExecutionState`). Dropping the `PinnedHold` tells the
+/// thread to drop the value and waits for it, so the resource is gone when
+/// `drop` returns.
+#[cfg(any(windows, test))]
+struct PinnedHold {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(any(windows, test))]
+impl PinnedHold {
+    /// Runs `create` on a new named thread and keeps its result alive there.
+    ///
+    /// # Errors
+    /// The error of `create`, or a description when the thread cannot start.
+    fn spawn<T, F>(name: &str, create: F) -> Result<Self, String>
+    where
+        F: FnOnce() -> Result<T, String> + Send + 'static,
+    {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || match create() {
+                Ok(value) => {
+                    let _ = ready_tx.send(Ok(()));
+                    // Returns when the sender is dropped or a message arrives.
+                    let _ = stop_rx.recv();
+                    drop(value);
+                }
+                Err(reason) => {
+                    let _ = ready_tx.send(Err(reason));
+                }
+            })
+            .map_err(|e| format!("could not start the keep-awake thread: {e}"))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                stop: Some(stop_tx),
+                thread: Some(thread),
+            }),
+            Ok(Err(reason)) => {
+                let _ = thread.join();
+                Err(reason)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err("the keep-awake thread stopped unexpectedly".to_string())
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for PinnedHold {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -306,6 +387,51 @@ mod tests {
         g.update(1);
         assert!(!g.is_held());
         assert!(!g.warn_once("again"));
+    }
+
+    /// Records the thread that created and dropped it.
+    struct ThreadMark {
+        created: std::thread::ThreadId,
+        dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>>,
+    }
+    impl Drop for ThreadMark {
+        fn drop(&mut self) {
+            *self.dropped_on.lock().unwrap() = Some(std::thread::current().id());
+        }
+    }
+
+    /// The OS request of `SetThreadExecutionState` is per thread, so the value
+    /// must be dropped on the thread that created it, whichever thread drops
+    /// the `PinnedHold`.
+    #[test]
+    fn a_pinned_hold_is_created_and_dropped_on_the_same_dedicated_thread() {
+        let dropped_on = Arc::new(Mutex::new(None));
+        let created = Arc::new(Mutex::new(None));
+        let (d, c) = (Arc::clone(&dropped_on), Arc::clone(&created));
+        let hold = PinnedHold::spawn("test-keepawake", move || {
+            let mark = ThreadMark {
+                created: std::thread::current().id(),
+                dropped_on: d,
+            };
+            *c.lock().unwrap() = Some(mark.created);
+            Ok(mark)
+        })
+        .unwrap();
+        assert!(dropped_on.lock().unwrap().is_none(), "alive while held");
+        // Drop from a different thread, as the guard's timer task would.
+        std::thread::spawn(move || drop(hold)).join().unwrap();
+        let created = created.lock().unwrap().unwrap();
+        let dropped = dropped_on.lock().unwrap().unwrap();
+        assert_eq!(created, dropped);
+        assert_ne!(created, std::thread::current().id());
+    }
+
+    #[test]
+    fn a_pinned_hold_reports_a_failed_creation() {
+        let err = PinnedHold::spawn::<(), _>("test-keepawake", || Err("denied".to_string()))
+            .err()
+            .expect("creation failed");
+        assert_eq!(err, "denied");
     }
 
     #[tokio::test(start_paused = true)]

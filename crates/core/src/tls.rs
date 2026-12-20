@@ -674,8 +674,22 @@ fn fix_permissions(path: &Path, mode: u32) -> Result<(), TlsError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn fix_permissions(_path: &Path, _mode: u32) -> Result<(), TlsError> {
+/// Windows has no mode bits. A folder under the user profile (the default,
+/// `%APPDATA%\alchemydrop`) is only readable by its owner, administrators and
+/// the system, so nothing is changed; if the ACL grants access to everybody
+/// (an identity folder moved to a shared place), that is logged. Changing an
+/// ACL needs `icacls` and could lock the user out, so it is left to the user.
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // same signature as the Unix version, which can fail
+fn fix_permissions(path: &Path, _mode: u32) -> Result<(), TlsError> {
+    let broad = crate::platform::broad_acl_principals_of(path);
+    if !broad.is_empty() {
+        tracing::warn!(
+            path = %path.display(),
+            principals = %broad.join(", "),
+            "the identity location is readable by other users of this computer; keep it under your profile"
+        );
+    }
     Ok(())
 }
 

@@ -34,6 +34,10 @@ const MAIN_WINDOW: &str = "main";
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 /// Test hook: pretend no window can be created (exercises the fallback).
 pub const NO_WINDOW_ENV: &str = "ALCHEMYDROP_NO_WINDOW";
+/// The reason reported on Windows when the WebView2 runtime is missing (the
+/// CLI prints it as is and continues with `--browser`).
+pub const WEBVIEW2_MISSING: &str =
+    "WebView2 runtime not found; install it from Microsoft or use --browser";
 
 /// Why the window could not be shown or ran abnormally.
 #[derive(Debug, thiserror::Error)]
@@ -376,6 +380,14 @@ fn preflight() -> Result<(), GuiError> {
         return Err(GuiError::Unavailable(format!(
             "disabled by {NO_WINDOW_ENV}"
         )));
+    }
+    #[cfg(windows)]
+    {
+        // WebView2 ships with Windows 11 and current Windows 10; a machine
+        // without it would fail inside the window toolkit instead.
+        if alchemydrop_core::platform::webview2_version().is_none() {
+            return Err(GuiError::Unavailable(WEBVIEW2_MISSING.to_string()));
+        }
     }
     #[cfg(target_os = "linux")]
     {

@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-22.04, ubuntu-24.04]
+        os: [macos-14, ubuntu-22.04, ubuntu-24.04, windows-2022]
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +47,60 @@ jobs:
 
       - name: Full gate
         run: cargo xtask ci
+
+  # Windows binary: static CRT, embedded icon/version/manifest, smoke tested with
+  # PowerShell (the full `cargo xtask ci` gate runs in the `gate` job above), plus the
+  # installer: PSScriptAnalyzer and scripts/test-install.ps1 against a local fake release.
+  windows:
+    name: windows (build, smoke test, installer)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build web assets
+        run: cargo xtask web
+
+      - name: Build the release binary
+        run: cargo xtask dist --target x86_64-pc-windows-msvc
+
+      - name: No Visual C++ runtime dependency (static CRT)
+        shell: pwsh
+        run: |
+          $bin = 'target\dist\alchemydrop-x86_64-pc-windows-msvc.exe'
+          $dumpbin = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $deps = & $dumpbin.FullName /dependents $bin | Out-String
+          Write-Output $deps
+          if ($deps -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw 'the binary depends on the Visual C++ / UCRT runtime DLLs' }
+
+      - name: Smoke test (--version, doctor --json, share + /healthz, get)
+        shell: pwsh
+        run: scripts\smoke-test.ps1 -Binary target\dist\alchemydrop-x86_64-pc-windows-msvc.exe -UiFallback
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Warning, Error
+          $results | Format-Table -AutoSize | Out-String | Write-Output
+          if ($results) { throw "PSScriptAnalyzer reported $($results.Count) finding(s)" }
+
+      - name: install.ps1 against a locally built fake release
+        shell: pwsh
+        run: scripts\test-install.ps1
 
   # The static headless flavour: built with musl for both architectures, proven
   # static with `file` + `ldd`, smoke tested, and its dependency tree must hold no

@@ -1,10 +1,10 @@
 //! The doctor's rules: facts in, checks out. Pure functions, no I/O.
 
-use super::linux;
 use super::model::{
     Check, ConfigFacts, DiskFacts, Facts, FirewallFacts, PeerFacts, PortFact, PortState, Status,
     TlsFacts,
 };
+use super::{linux, windows};
 use alchemydrop_core::net::{self, LanInterface, NetError, Selection};
 use std::net::IpAddr;
 
@@ -38,6 +38,11 @@ pub fn evaluate(f: &Facts) -> Vec<Check> {
     if let Some(env) = &f.linux {
         checks.push(linux::webkit_check(env));
         checks.extend(linux::wsl_check(env));
+    }
+    if let Some(env) = &f.windows {
+        checks.push(windows::webview2_check(env));
+        checks.push(windows::vpn_check(env));
+        checks.extend(windows::identity_permissions_check(env));
     }
     checks.push(versions(f));
     checks
@@ -244,6 +249,7 @@ fn firewall(f: &FirewallFacts) -> Check {
     const TITLE: &str = "macOS application firewall";
     match f {
         FirewallFacts::Linux(fw) => linux::firewall_check(fw, LAN_PORT),
+        FirewallFacts::Windows(fw) => windows::firewall_check(fw, LAN_PORT),
         FirewallFacts::NotApplicable(os) => Check::new(
             ID,
             TITLE,
@@ -640,6 +646,7 @@ pub(crate) mod tests {
             },
             build: build(),
             linux: None,
+            windows: None,
             now_unix: 1_800_000_000,
         }
     }

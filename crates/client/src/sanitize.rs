@@ -69,13 +69,27 @@ pub enum Rejected {
     TooLong,
 }
 
+/// Windows DOS device names: `CON PRN AUX NUL CONIN$ CONOUT$ CLOCK$`,
+/// `COM0-9` and `LPT0-9` (also with the superscript digits `¹ ² ³`). The
+/// check is on the part before the first dot, case-insensitive. Mirrors
+/// `alchemydrop_core::platform::winrules::is_reserved_device_name`.
 fn is_reserved(stem: &str) -> bool {
     let s = stem.to_ascii_uppercase();
-    matches!(s.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (s.len() == 4
-            && (s.starts_with("COM") || s.starts_with("LPT"))
-            && s.as_bytes()[3].is_ascii_digit()
-            && s.as_bytes()[3] != b'0')
+    if matches!(
+        s.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) {
+        return true;
+    }
+    ["COM", "LPT"].iter().any(|prefix| {
+        s.strip_prefix(prefix).is_some_and(|rest| {
+            let mut chars = rest.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some(d), None) if d.is_ascii_digit() || matches!(d, '\u{b9}' | '\u{b2}' | '\u{b3}')
+            )
+        })
+    })
 }
 
 /// Escape character of non-UTF-8 names (mirrors `alchemydrop_core::vfs::names::ESCAPE`).
@@ -246,7 +260,18 @@ mod tests {
         assert_eq!(ok("dir/nul.txt").display(), "dir/_nul.txt");
         assert_eq!(ok("COM1.log").display(), "_COM1.log");
         assert_eq!(ok("lpt9").display(), "_lpt9");
-        assert_eq!(ok("COM0").display(), "COM0", "COM0 is not reserved");
+        assert_eq!(
+            ok("COM0").display(),
+            "_COM0",
+            "COM0 is reserved on current Windows"
+        );
+        assert_eq!(ok("LPT0.txt").display(), "_LPT0.txt");
+        assert_eq!(ok("COM\u{b9}.txt").display(), "_COM\u{b9}.txt");
+        assert_eq!(ok("lpt\u{b2}").display(), "_lpt\u{b2}");
+        assert_eq!(ok("CONIN$").display(), "_CONIN$");
+        assert_eq!(ok("conout$.log").display(), "_conout$.log");
+        assert_eq!(ok("COM10").display(), "COM10");
+        assert_eq!(ok("NUL .txt").display(), "_NUL .txt");
         assert_eq!(ok("CONSOLE").display(), "CONSOLE");
         assert_eq!(ok("name.").display(), "name_");
         assert_eq!(ok("name ").display(), "name_");

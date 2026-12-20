@@ -4,7 +4,7 @@
 //! * `ci` — the full local gate (must pass before a phase is done)
 //! * `gen-types [--check]` — export TypeScript types from the Rust DTOs
 //! * `bench` — loopback / LAN throughput and memory harness
-//! * `dist [--target <triple>] [--headless]` — release build of the single `alchemydrop` binary into `target/dist/`
+//! * `dist [--target <triple>] [--headless]` — release build of the single `alchemydrop` binary into `target/dist/` (`.exe` for Windows targets)
 //! * `verify-static <binary>` — fails unless a Linux binary is fully static (`file` + `ldd`)
 
 #![forbid(unsafe_code)]
@@ -44,7 +44,7 @@ enum Cmd {
     /// Build the release binary into target/dist/.
     Dist {
         /// Rust target triple to cross-build, e.g. `aarch64-apple-darwin`.
-        /// The binary lands in `target/dist/alchemydrop-<triple>`.
+        /// The binary lands in `target/dist/alchemydrop-<triple>` (`.exe` appended for Windows).
         #[arg(long)]
         target: Option<String>,
         /// Headless flavour: `--no-default-features --features tls` (no GUI / WebKit).
@@ -101,8 +101,17 @@ fn cargo(args: &[&str]) -> Result<()> {
     run(&cargo_bin(), args, &root(), &[])
 }
 
+/// `npm` is a batch file (`npm.cmd`) on Windows, which `Command` does not find by its bare name.
+const fn npm_program() -> &'static str {
+    if cfg!(windows) {
+        "npm.cmd"
+    } else {
+        "npm"
+    }
+}
+
 fn npm(args: &[&str]) -> Result<()> {
-    run("npm", args, &root().join("web"), &[])
+    run(npm_program(), args, &root().join("web"), &[])
 }
 
 fn web() -> Result<()> {
@@ -235,11 +244,16 @@ const GUI_CRATE_PREFIXES: [&str; 14] = [
 ];
 
 /// First line of `cargo tree --prefix none` output that names a GUI crate.
+///
+/// `tauri-winres` is exempt: it is the Windows resource compiler wrapper
+/// (icon, version information, manifest) used by the CLI's build script, a
+/// build-only dependency with no windowing or webview code in it.
 fn gui_crate_in_tree(tree: &str) -> Option<&str> {
     tree.lines().find(|line| {
-        GUI_CRATE_PREFIXES
-            .iter()
-            .any(|banned| line.starts_with(banned))
+        !line.starts_with("tauri-winres ")
+            && GUI_CRATE_PREFIXES
+                .iter()
+                .any(|banned| line.starts_with(banned))
     })
 }
 
@@ -419,16 +433,18 @@ fn dist(target: Option<&str>, headless: bool) -> Result<()> {
         };
         (
             root().join("target").join(triple).join("release").join(exe),
-            out_dir.join(format!("alchemydrop-{triple}")),
+            out_dir.join(dist_name(triple)),
         )
     } else {
         let mut args = vec!["build", "--release", "-p", "alchemydrop-cli"];
         args.extend_from_slice(flavour);
         cargo(&args)?;
-        (
-            root().join("target/release/alchemydrop"),
-            out_dir.join("alchemydrop"),
-        )
+        let exe = if cfg!(windows) {
+            "alchemydrop.exe"
+        } else {
+            "alchemydrop"
+        };
+        (root().join("target/release").join(exe), out_dir.join(exe))
     };
     fs::copy(&built, &dest).with_context(|| format!("copying {}", built.display()))?;
     let size = fs::metadata(&dest)?.len();
@@ -438,6 +454,15 @@ fn dist(target: Option<&str>, headless: bool) -> Result<()> {
         size as f64 / 1_048_576.0
     );
     Ok(())
+}
+
+/// File name of the binary built for `triple` in `target/dist/` (`.exe` for Windows).
+fn dist_name(triple: &str) -> String {
+    if triple.contains("windows") {
+        format!("alchemydrop-{triple}.exe")
+    } else {
+        format!("alchemydrop-{triple}")
+    }
 }
 
 /// True when `file` output describes a statically linked ELF executable
@@ -493,6 +518,22 @@ mod tests {
     const FILE_DYNAMIC: &str = "alchemydrop: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 3.2.0, stripped";
 
     #[test]
+    fn dist_names_carry_the_exe_suffix_only_on_windows() {
+        assert_eq!(
+            dist_name("x86_64-pc-windows-msvc"),
+            "alchemydrop-x86_64-pc-windows-msvc.exe"
+        );
+        assert_eq!(
+            dist_name("aarch64-apple-darwin"),
+            "alchemydrop-aarch64-apple-darwin"
+        );
+        assert_eq!(
+            dist_name("x86_64-unknown-linux-musl"),
+            "alchemydrop-x86_64-unknown-linux-musl"
+        );
+    }
+
+    #[test]
     fn file_output_is_classified() {
         assert!(file_says_static(FILE_STATIC_PIE));
         assert!(file_says_static(FILE_STATIC));
@@ -517,7 +558,7 @@ mod tests {
 
     #[test]
     fn the_gui_crate_scan_finds_linux_gui_dependencies() {
-        let clean = "alchemydrop-cli v1.1.0\nclap v4.5.0\nzbus v5.19.0\ntokio v1.54.2\n";
+        let clean = "alchemydrop-cli v1.2.0\nclap v4.5.0\nzbus v5.19.0\ntokio v1.54.2\n";
         assert_eq!(gui_crate_in_tree(clean), None);
         for dirty in [
             "tauri v2.13.0",
@@ -532,6 +573,11 @@ mod tests {
             let tree = format!("clap v4.5.0\n{dirty}\n");
             assert_eq!(gui_crate_in_tree(&tree), Some(dirty), "{dirty}");
         }
+        // the Windows resource compiler is a build helper, not a GUI crate
+        assert_eq!(
+            gui_crate_in_tree("tauri-winres v0.3.7\nclap v4.5.0\n"),
+            None
+        );
         // names that merely contain a banned word elsewhere are fine
         assert_eq!(gui_crate_in_tree("hyper-tauri-free v1.0.0\n"), None);
     }

@@ -16,6 +16,7 @@ mod fmt;
 mod get;
 mod plain;
 mod share;
+mod term;
 mod tui;
 mod version;
 
@@ -70,6 +71,9 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CliError> {
 }
 
 fn run(command: Command) -> Result<(), CliError> {
+    // Best guess for every command that prints a QR code; `share --qr-ascii`
+    // overrides it.
+    term::set_qr_ascii(term::use_ascii_qr(false, cfg!(windows), &term::process_env));
     match command {
         Command::Share(args) => run_share(args),
         Command::Ui(mut net) => {
@@ -107,6 +111,11 @@ fn run_share(args: ShareArgs) -> Result<(), CliError> {
     if args.max_downloads == Some(0) {
         return Err(CliError::Usage("--max-downloads must be at least 1".into()));
     }
+    term::set_qr_ascii(term::use_ascii_qr(
+        args.qr_ascii,
+        cfg!(windows),
+        &term::process_env,
+    ));
     let loaded = config::load()?;
     let mut net = args.net;
     config::apply_to_net(&mut net, &loaded.config);
@@ -267,7 +276,12 @@ fn run_ui(
             Ok(())
         }
         Err(alchemydrop_gui::GuiError::Unavailable(reason)) => {
-            eprintln!("--ui unavailable: {reason}; falling back to --browser");
+            if reason == alchemydrop_gui::WEBVIEW2_MISSING {
+                eprintln!("--ui unavailable: {reason}");
+                eprintln!("continuing with the browser dashboard (--browser)");
+            } else {
+                eprintln!("--ui unavailable: {reason}; falling back to --browser");
+            }
             runtime.block_on(run_frontend(running, Mode::Browser, no_tui, shutdown))
         }
         Err(e) => {

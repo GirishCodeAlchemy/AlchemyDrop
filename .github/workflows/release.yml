@@ -11,10 +11,13 @@
 #   per architecture. Verified static with `file` + `ldd` before packaging.
 #   -> alchemydrop-headless-<ver>-linux-{x86_64,aarch64}-musl.tar.gz
 # * Every Linux artifact is smoke tested (scripts/smoke-test.sh) before it is uploaded.
-# * Windows (M9) plugs into the `build` matrix; add its archive name to the `Checksums` step.
+# * Windows (x86_64-pc-windows-msvc, static CRT, GUI via WebView2): built on `windows-2022`,
+#   smoke tested with scripts/smoke-test.ps1 -> alchemydrop-<ver>-windows-x86_64.zip
+#   (alchemydrop.exe + README + LICENSE). The binary is NOT Authenticode-signed.
+#   scripts/install.ps1 is published next to the archives.
 # * No secrets are used. Publishing uses the workflow's own GITHUB_TOKEN.
 #
-# Tags containing a `-` (for example v1.1.0-rc.1) are published as pre-releases.
+# Tags containing a `-` (for example v1.2.0-rc.1) are published as pre-releases.
 name: release
 
 on:
@@ -59,10 +62,10 @@ jobs:
             os: ubuntu-22.04-arm
             arch: aarch64
             targets: aarch64-unknown-linux-musl
-          # - name: windows   # M9
-          #   kind: windows
-          #   os: windows-2022
-          #   targets: x86_64-pc-windows-msvc
+          - name: windows
+            kind: windows
+            os: windows-2022
+            targets: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 
@@ -174,10 +177,26 @@ jobs:
           sh scripts/smoke-test.sh --ui-fallback "dist/$name/alchemydrop"
           tar -czf "dist/$name.tar.gz" -C dist "$name"
 
+      - name: Package and smoke test (Windows, zip)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $name = "alchemydrop-$version-windows-x86_64"
+          New-Item -ItemType Directory -Path "dist\$name" -Force | Out-Null
+          Copy-Item "target\dist\alchemydrop-x86_64-pc-windows-msvc.exe" "dist\$name\alchemydrop.exe"
+          Copy-Item README.md, LICENSE "dist\$name\"
+          & "dist\$name\alchemydrop.exe" --version
+          # a hosted runner has no interactive desktop for a window: --ui must fall back and keep serving
+          scripts\smoke-test.ps1 -Binary "dist\$name\alchemydrop.exe" -UiFallback
+          Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
+
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.name }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
           if-no-files-found: error
 
   # The headless artifacts must also run on a bare Debian 12 and on Alpine, where
@@ -226,11 +245,12 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          # one macOS + two Linux GUI + two Linux headless archives
-          [ "$(ls alchemydrop-*.tar.gz | wc -l)" -eq 5 ] || { echo "expected 5 archives" >&2; ls; exit 1; }
-          sha256sum alchemydrop-*.tar.gz | tee SHA256SUMS
-          # the installer is published next to the archives
+          # one macOS + two Linux GUI + two Linux headless archives + one Windows zip
+          [ "$(ls alchemydrop-*.tar.gz alchemydrop-*.zip | wc -l)" -eq 6 ] || { echo "expected 6 archives" >&2; ls; exit 1; }
+          sha256sum alchemydrop-*.tar.gz alchemydrop-*.zip | tee SHA256SUMS
+          # the installers are published next to the archives
           cp ../scripts/install.sh install.sh
+          cp ../scripts/install.ps1 install.ps1
 
       - name: Release notes from CHANGELOG.md
         run: |
@@ -254,5 +274,5 @@ jobs:
           flags=""
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
           # shellcheck disable=SC2086
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS dist/install.sh \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/install.sh dist/install.ps1 \
             --title "AlchemyDrop $GITHUB_REF_NAME" --notes-file notes.md $flags

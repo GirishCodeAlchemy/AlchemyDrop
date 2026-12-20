@@ -7,8 +7,9 @@ Start with `alchemydrop doctor` on the **sender**. It checks, and never changes,
 | Network interfaces | which address is shared, and whether it is a VPN-like adapter |
 | Ports | whether 47800 / 47801 are free |
 | Reachable on its own LAN address | catches a local firewall that blocks even this computer |
-| macOS application firewall (Linux: ufw / firewalld) | whether it is on and, on Linux, whether port 47800/tcp is open |
+| macOS application firewall (Linux: ufw / firewalld; Windows: Defender Firewall) | whether it is on and, on Linux, whether port 47800/tcp is open; on Windows, whether the active network is Public |
 | WebKitGTK, WSL | Linux only: whether the native window is possible, and whether this is WSL |
+| WebView2, VPN adapters | Windows only: the WebView2 runtime version (needed for `--ui`), and VPN or tunnel adapters that may take over the route |
 | Other devices can reach this computer | only with `--probe` (see below) |
 | Disk read speed | only with `--disk FILE` |
 | TLS identity, configuration, versions | permissions, certificate addresses and expiry, where settings are loaded from |
@@ -52,7 +53,7 @@ Start with `alchemydrop doctor` on the **sender**. It checks, and never changes,
   XWayland with `GDK_BACKEND=x11 alchemydrop share --ui`. Not every compositor and file manager has been tried (see the
   manual matrix).
 * **WSL.** `doctor` warns when it sees `microsoft` in `/proc/version`: WSL2's default NAT networking puts the share
-  behind a virtual address that other devices on your LAN cannot reach. Share from Windows (native build in v1.2) or try
+  behind a virtual address that other devices on your LAN cannot reach. Share from Windows (native Windows build since v1.2) or try
   WSL's "mirrored" networking mode, which has not been tested with AlchemyDrop.
 * **The computer sleeps during a transfer.** Keep-awake uses a systemd-logind inhibitor over D-Bus. In containers and on
   systems without systemd or a system bus it is unavailable; a warning is logged once and sharing continues. Run
@@ -63,6 +64,40 @@ Start with `alchemydrop doctor` on the **sender**. It checks, and never changes,
   names that look alike are two files. Names that differ only in case (`Report.txt`, `report.txt`) are two files and two
   ZIP entries, and extracting that ZIP on macOS or Windows may overwrite one with the other. `alchemydrop get` saves
   invalid bytes as `%XX` (`caf%E9.txt`).
+
+## Windows
+
+None of this has been checked on a real Windows machine yet (see `docs/manual-tests/windows.md`).
+
+* **"Windows Defender Firewall has blocked some features".** The first time `alchemydrop` listens, Windows asks. Tick
+  **Private networks** and choose Allow (do not tick Public networks). If you pressed Cancel: Windows Security >
+  Firewall & network protection > Allow an app through firewall > change settings > find `alchemydrop.exe` and tick
+  Private. `doctor` explains what it sees and never changes a rule. This needs administrator rights on a managed PC;
+  ask your IT team if the option is greyed out.
+* **The network is "Public".** Windows blocks incoming connections on Public networks, so other devices cannot reach the
+  share. If you trust the network, switch it to Private (Settings > Network & internet > Wi-Fi or Ethernet > the network >
+  Network profile type > Private). AlchemyDrop never changes this for you.
+* **SmartScreen: "Windows protected your PC".** The exe is not code-signed. For a browser download choose
+  **More info > Run anyway**. `install.ps1` verifies the checksum and then removes the download mark itself.
+* **Defender quarantined `alchemydrop.exe`.** A new unsigned program that opens a port can trigger a heuristic. Do not
+  turn Defender off. Ask your IT team for an allow-list entry for the file's SHA-256 (`Get-FileHash alchemydrop.exe`,
+  compare it with `SHA256SUMS` from the release), then restore it from Windows Security > Protection history.
+* **`--ui` prints "WebView2 runtime not found".** The window needs the Evergreen WebView2 runtime (part of Windows 11 and
+  of up-to-date Windows 10 with Edge). Install it from Microsoft, or use `--browser`; sharing works regardless.
+  `doctor` shows the installed version.
+* **The QR code or the colours look wrong** in an old console (conhost, cmd.exe): use Windows Terminal, or pass
+  `--qr-ascii`.
+* **VPN.** `doctor` lists connected VPN or tunnel adapters (names containing TAP-Windows, WireGuard, Cisco AnyConnect and
+  similar). Pick the Wi-Fi or Ethernet adapter with `--iface`, or disconnect the VPN.
+* **A file is missing from the list.** Hidden and system files, `desktop.ini`, `Thumbs.db`, junctions, mount points and
+  symbolic links are never shared, and neither are names Windows treats specially (`CON`, `NUL`, `a.txt:stream`, names
+  ending in a dot or a space). Rename the file, or move it to a normal folder.
+* **A OneDrive file is slow to start.** Files marked "Cloud file" are not stored on the sender's computer yet; the first
+  download makes Windows fetch them. It is not an AlchemyDrop fault, and it fails if the sender is offline.
+* **Localised Windows.** `doctor` reads `netsh`, `ipconfig` and `icacls`, which print translated text; on a non-English
+  Windows those checks say that they could not understand the output instead of guessing.
+* **The computer sleeps during a transfer.** Keep-awake asks Windows not to sleep from idle. `powercfg /requests` in an
+  elevated prompt lists the request while a transfer is running.
 
 ## "Port in use" (exit code 4)
 

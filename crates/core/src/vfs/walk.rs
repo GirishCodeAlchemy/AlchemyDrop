@@ -6,11 +6,14 @@
 //! and sorted by name (bytewise), so the output order is stable and symlinks,
 //! hidden and special files can never appear.
 
-use super::{is_shareable, names, resolve, EntryKind, Target, VfsError};
-use crate::{platform::FileId, share::Share};
+use super::{id_of, is_shareable, names, resolve, EntryKind, Target, VfsError};
+use crate::{
+    platform::{self, FileId},
+    share::Share,
+};
 use std::{
     fs::Metadata,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -48,14 +51,24 @@ pub struct Walker {
     pub skipped: u32,
 }
 
-fn item_for(vpath: String, meta: &Metadata) -> WalkItem {
+/// Identity for a walk item. Directories do not need one, and on Windows
+/// looking one up costs an open, so only files get it there; `None` means the
+/// entry vanished or cannot be queried and is skipped.
+fn walk_id(path: &Path, meta: &Metadata) -> Option<FileId> {
+    if cfg!(windows) && meta.is_dir() {
+        return Some(FileId::default());
+    }
+    platform::path_id(path, meta).ok()
+}
+
+fn item_for(vpath: String, path: &Path, meta: &Metadata) -> Option<WalkItem> {
     let kind = if meta.is_dir() {
         EntryKind::Dir
     } else {
         EntryKind::File
     };
     let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-    WalkItem {
+    Some(WalkItem {
         vpath,
         kind,
         size: if kind == EntryKind::File {
@@ -67,8 +80,8 @@ fn item_for(vpath: String, meta: &Metadata) -> WalkItem {
         mtime_ns: modified
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos()),
-        id: FileId::of(meta),
-    }
+        id: walk_id(path, meta)?,
+    })
 }
 
 impl Walker {
@@ -82,13 +95,19 @@ impl Walker {
             Target::Root => {
                 let mut v = Vec::with_capacity(share.roots.len());
                 for root in &share.roots {
-                    match std::fs::symlink_metadata(&root.canonical) {
-                        Ok(meta) if FileId::of(&meta) == root.id => v.push(Node {
-                            name: root.alias.clone(),
-                            path: root.canonical.clone(),
-                            item: item_for(root.alias.clone(), &meta),
-                        }),
-                        _ => skipped += 1,
+                    let node = std::fs::symlink_metadata(&root.canonical)
+                        .ok()
+                        .filter(|meta| id_of(&root.canonical, meta).is_ok_and(|id| id == root.id))
+                        .and_then(|meta| {
+                            Some(Node {
+                                name: root.alias.clone(),
+                                path: root.canonical.clone(),
+                                item: item_for(root.alias.clone(), &root.canonical, &meta)?,
+                            })
+                        });
+                    match node {
+                        Some(node) => v.push(node),
+                        None => skipped += 1,
                     }
                 }
                 v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -97,7 +116,10 @@ impl Walker {
             Target::Node(r) => vec![Node {
                 name: r.vpath.rsplit('/').next().unwrap_or_default().to_string(),
                 path: r.path.clone(),
-                item: item_for(r.vpath.clone(), &r.meta),
+                item: WalkItem {
+                    id: r.id,
+                    ..item_for(r.vpath.clone(), &r.path, &r.meta).ok_or(VfsError::NotFound)?
+                },
             }],
         };
         Ok(Self {
@@ -123,16 +145,17 @@ impl Walker {
                 self.skipped += 1;
                 continue;
             };
-            if !is_shareable(&meta, &file_name) {
+            let path = entry.path();
+            if !is_shareable(&path, &meta, &file_name) {
                 continue;
             }
             // Non-UTF-8 names are walked too: the vpath carries the escaped form.
             let name = names::encode(&file_name);
-            out.push(Node {
-                item: item_for(format!("{}/{name}", dir.item.vpath), &meta),
-                name,
-                path: entry.path(),
-            });
+            let Some(item) = item_for(format!("{}/{name}", dir.item.vpath), &path, &meta) else {
+                self.skipped += 1;
+                continue;
+            };
+            out.push(Node { name, path, item });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out

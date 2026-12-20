@@ -125,6 +125,9 @@ pub struct ShareArgs {
     /// Print log lines instead of the terminal UI (automatic when stdout is not a terminal).
     #[arg(long)]
     pub no_tui: bool,
+    /// Draw the QR code with plain characters (automatic in the legacy Windows console).
+    #[arg(long)]
+    pub qr_ascii: bool,
     /// Append every access-log entry to FILE as JSON lines (file mode 0600).
     #[arg(long, value_name = "FILE")]
     pub access_log: Option<PathBuf>,

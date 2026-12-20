@@ -3,6 +3,49 @@
 All notable changes to AlchemyDrop are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-20
+
+Windows support. The macOS and Linux behaviour is unchanged.
+
+### Added
+- Windows 10 / 11 (x86_64) build: `alchemydrop-<ver>-windows-x86_64.zip` with `alchemydrop.exe` (static CRT, icon,
+  version information and manifest embedded, GUI through WebView2). Without the WebView2 runtime `--ui` prints one line
+  and falls back to `--browser`.
+- `scripts/install.ps1`: per-user install to `%LOCALAPPDATA%\Programs\AlchemyDrop`, checksum verified with
+  `Get-FileHash`, user PATH only, `Unblock-File`, `-Uninstall`; no administrator rights. `scripts/smoke-test.ps1` and
+  `scripts/test-install.ps1` for CI.
+- Windows sharing policy (ADR 0008): hidden and system files, every reparse point that is not a cloud placeholder
+  (symlinks, junctions, mount points), `desktop.ini`, `Thumbs.db` and Office lock files are never shared. Alternate data
+  streams, DOS device names, UNC / `\\?\` / `\\.\` forms, names with a trailing dot or space, wildcard characters and
+  8.3 short names are refused (404). Files are identified by `FILE_ID_INFO` and opened without following reparse
+  points, so a swap for a junction between resolve and open is refused. Paths over 260 characters work.
+- OneDrive-style cloud placeholders are listed and marked `cloud: true` (the receiver shows "Cloud file"); the first
+  download makes Windows fetch the file and can be slow.
+- `alchemydrop doctor` on Windows: Defender Firewall profile (Public network warning, "Allow access" guidance, never
+  changes a rule), WebView2 runtime version, VPN and tunnel adapters, identity folder permissions. The JSON report gains
+  Windows checks and stays at `schema` 1.
+- Keep-awake during transfers (`SetThreadExecutionState` on a dedicated thread), exclusive port binding
+  (`SO_EXCLUSIVEADDRUSE`), Windows Terminal / conhost friendly output and `--qr-ascii`.
+- `alchemydrop get` on Windows: reserved device names, trailing dots and spaces and illegal characters are sanitised;
+  a junction in the output folder is never followed; long output paths work.
+- `ci.yml` gets a `windows-2022` gate and a Windows build/smoke/installer job; `release.yml` builds and smoke tests the
+  Windows zip and publishes `install.ps1` next to the archives. `cargo xtask dist --target x86_64-pc-windows-msvc`.
+- `docs/manual-tests/windows.md`, `docs/security-review-v1.2.md`, a Windows section in the troubleshooting guide, ADRs
+  0008 and 0009.
+
+### Changed
+- `EntryDto` has an optional `cloud` flag (omitted when false); the generated TypeScript type is updated.
+- `core::platform` has one Windows implementation next to the Unix one; the no-op fallback module is removed.
+
+### Known limitations
+- The Windows build was developed on macOS: it was compiled and linted for `x86_64-pc-windows-msvc` and its rules
+  were tested with fixtures, but it has not been run on a real Windows machine. See `docs/PROGRESS.md` and
+  `docs/manual-tests/windows.md`.
+- The exe is not code-signed (SmartScreen and Defender may react); there is no native ARM64 build (the x86_64 build runs
+  under emulation on Windows on ARM).
+- `doctor` reads `netsh`, `ipconfig` and `icacls` in English only; on other languages those checks say so.
+- No Windows benchmark numbers yet (`docs/benchmarks.md`).
+
 ## [1.1.0] - 2026-12-19
 
 Linux support. The macOS behaviour is unchanged.

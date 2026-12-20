@@ -2,7 +2,7 @@
 # AlchemyDrop installer (macOS and Linux).
 #
 #   ALCHEMYDROP_RELEASE_BASE=https://<host>/<org>/alchemydrop/releases \
-#     sh install.sh [--version 1.1.0] [--prefix DIR] [--gui | --headless] [--uninstall]
+#     sh install.sh [--version 1.2.0] [--prefix DIR] [--gui | --headless] [--uninstall]
 #
 # What it does: downloads the release tarball and SHA256SUMS, verifies the
 # checksum, installs the binary to $PREFIX (default ~/.local/bin) and, on macOS,

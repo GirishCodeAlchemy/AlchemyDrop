@@ -4,7 +4,10 @@
 //! Gathering facts touches the system; turning them into checks is pure
 //! (`checks::evaluate`), so every rule is unit-tested with injected facts.
 
-use super::linux::{LinuxEnv, LinuxFirewall};
+use super::{
+    linux::{LinuxEnv, LinuxFirewall},
+    windows::{WindowsEnv, WindowsFirewall},
+};
 use alchemydrop_core::net::RawAddr;
 use serde::Serialize;
 use std::{net::IpAddr, path::PathBuf};
@@ -211,6 +214,8 @@ pub enum FirewallFacts {
     NotApplicable(String),
     /// Linux: what `ufw` and `firewalld` answered.
     Linux(LinuxFirewall),
+    /// Windows: what `netsh advfirewall show currentprofile` answered.
+    Windows(WindowsFirewall),
     /// The tool could not be run.
     Unavailable(String),
     /// Raw stdout of `--getglobalstate` and `--getstealthmode`.
@@ -346,6 +351,8 @@ pub struct Facts {
     pub build: Build,
     /// Linux-only facts (`None` on other systems).
     pub linux: Option<LinuxEnv>,
+    /// Windows-only facts (`None` on other systems).
+    pub windows: Option<WindowsEnv>,
     /// Current time, seconds since the epoch.
     pub now_unix: i64,
 }

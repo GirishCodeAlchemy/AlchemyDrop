@@ -12,7 +12,7 @@ use std::{
 
 /// Identity of a file on its device. Used to detect swaps between "check" and
 /// "open" (TOCTOU).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct FileId {
     /// Device number.
     pub dev: u64,
@@ -29,6 +29,41 @@ impl FileId {
             ino: meta.ino(),
         }
     }
+}
+
+/// Identity of the entry at `path` whose `lstat` result is `meta`. Unix reads
+/// it from the metadata, so this never fails; the path is only used on Windows.
+///
+/// # Errors
+/// Never on Unix.
+pub fn path_id(_path: &Path, meta: &Metadata) -> io::Result<FileId> {
+    Ok(FileId::of(meta))
+}
+
+/// Identity of an open file (`meta` is its `fstat`). Never fails on Unix.
+///
+/// # Errors
+/// Never on Unix.
+pub fn file_id(_file: &File, meta: &Metadata) -> io::Result<FileId> {
+    Ok(FileId::of(meta))
+}
+
+/// Unix has no reparse points: always true. (Windows verifies the tag.)
+#[must_use]
+pub fn reparse_ok(_path: &Path, _meta: &Metadata) -> bool {
+    true
+}
+
+/// Unix has no cloud placeholders: always false.
+#[must_use]
+pub fn is_cloud(_meta: &Metadata) -> bool {
+    false
+}
+
+/// Unix has no 8.3 short names: every name is its own long name.
+#[must_use]
+pub fn is_long_name(_path: &Path, _requested: &str) -> bool {
+    true
 }
 
 /// True if the OS marks the file hidden (macOS `UF_HIDDEN`; Linux has no such flag).

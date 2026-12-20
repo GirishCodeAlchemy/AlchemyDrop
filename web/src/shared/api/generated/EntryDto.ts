@@ -32,4 +32,10 @@ mime?: string,
 /**
  * Number of files below a directory, recursively (when the index is ready).
  */
-child_count?: number, };
+child_count?: number, 
+/**
+ * `true` for a cloud placeholder (OneDrive Files On-Demand and similar):
+ * the file may not be stored on the sender's computer yet, so the first
+ * download can be slow. Omitted when false.
+ */
+cloud?: boolean, };

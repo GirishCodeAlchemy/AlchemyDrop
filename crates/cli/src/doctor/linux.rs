@@ -460,7 +460,7 @@ pub fn wsl_check(env: &LinuxEnv) -> Option<Check> {
 // ---- reading the system (the only code here that touches the machine) --------
 
 /// Runs one read-only query with a time limit.
-fn query(args: &[&str]) -> CommandResult {
+pub(super) fn query(args: &[&str]) -> CommandResult {
     let (program, rest) = args.split_first().map_or(("", &[][..]), |(p, r)| (*p, r));
     let mut cmd = Command::new(program);
     cmd.args(rest)

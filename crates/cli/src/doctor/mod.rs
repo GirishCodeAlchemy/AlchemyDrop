@@ -9,7 +9,9 @@
 //! * [`system`] reads the facts from this computer;
 //! * [`probe`] the `--probe` listener that waits for a second device;
 //! * [`disk`] the `--disk` read-speed test;
-//! * [`linux`] the Linux additions (ufw/firewalld, WebKitGTK, WSL).
+//! * [`linux`] the Linux additions (ufw/firewalld, WebKitGTK, WSL);
+//! * [`windows`] the Windows additions (Defender Firewall profile, WebView2,
+//!   VPN adapters, identity folder permissions).
 
 pub mod checks;
 pub mod disk;
@@ -17,6 +19,7 @@ pub mod linux;
 pub mod model;
 pub mod probe;
 pub mod system;
+pub mod windows;
 
 use crate::{cli::DoctorArgs, error::CliError};
 use alchemydrop_core::{net, util};
@@ -65,6 +68,7 @@ async fn gather(args: &DoctorArgs) -> Facts {
         config: system::config(),
         build: system::build(),
         linux: system::linux(),
+        windows: system::windows(),
         now_unix: i64::try_from(util::unix_secs(SystemTime::now())).unwrap_or(i64::MAX),
     };
     let lan_ip = checks::select(&facts).ok().map(|s| s.chosen.ip);

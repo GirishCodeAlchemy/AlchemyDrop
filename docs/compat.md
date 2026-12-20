@@ -27,6 +27,22 @@ and case-sensitive names, `O_NOFOLLOW`, firewall detection, flavour selection) h
 on a Mac. The checks are listed in [`docs/manual-tests/linux.md`](manual-tests/linux.md), including the cross transfers
 (Linux sender to a Mac browser, Mac sender to `alchemydrop get` on Linux). None has been run yet.
 
+## Windows sender (v1.2)
+
+The receiver pages do not depend on the sender, so the browser rows above apply to a Windows sender as well. New in v1.2
+is the sender side. The server tests do not depend on the sender OS, but the Windows-specific behaviour (name rules,
+junction and cloud-placeholder handling, 8.3 names, `SO_EXCLUSIVEADDRUSE`, Defender Firewall guidance, WebView2) has
+only been compiled and fixture-tested on a Mac. Edge and Chrome on Windows as *receivers* are ordinary Chromium and need
+no special code; both are still unticked in the table above. The checks, including cross transfers in all four
+directions between Windows and macOS or Linux, are in [`docs/manual-tests/windows.md`](manual-tests/windows.md). None
+has been run yet.
+
+| Browser / OS | Opens URL | Session OK | Browse | Download | Resume after drop | Video seek (Range) | Notes |
+|---|---|---|---|---|---|---|---|
+| Edge (Windows 11) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | v1.2: manual |
+| Chrome (Windows 11) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | v1.2: manual |
+| Firefox (Windows 11) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | v1.2: manual |
+
 ## Status for v1.0
 
 **Not all rows could be filled for v1.0.** The M7 phase was done without access to real browsers or a phone, so every

@@ -824,6 +824,7 @@ async fn precompute_hashes_digests_every_shareable_file_and_skips_the_rest() {
     fs::create_dir_all(f.root.join("sub")).unwrap();
     fs::write(f.root.join("sub/b.txt"), b"second file").unwrap();
     fs::write(f.root.join(".secret"), b"hidden").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(f.root.join("a.txt"), f.root.join("link.txt")).unwrap();
     let created = f.create(request(&f.root)).await;
     f.admin.precompute_hashes(&created.id).unwrap();

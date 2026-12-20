@@ -48,6 +48,16 @@ unicode-normalization.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true
 
+# Safe wrappers over the Win32 file-information calls used by
+# `platform::windows` (same version as the one `keepawake` pulls in).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+] }
+socket2.workspace = true
+
 [dev-dependencies]
 proptest = "1"
 tokio = { workspace = true, features = ["test-util"] }

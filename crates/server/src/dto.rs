@@ -166,6 +166,12 @@ pub struct EntryDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub child_count: Option<u32>,
+    /// `true` for a cloud placeholder (OneDrive Files On-Demand and similar):
+    /// the file may not be stored on the sender's computer yet, so the first
+    /// download can be slow. Omitted when false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cloud: Option<bool>,
 }
 
 impl From<Entry> for EntryDto {
@@ -178,6 +184,7 @@ impl From<Entry> for EntryDto {
             modified_ms: e.modified_ms,
             mime: e.mime,
             child_count: e.child_count,
+            cloud: e.cloud.then_some(true),
         }
     }
 }

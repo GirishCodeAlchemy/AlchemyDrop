@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "alchemydrop-client"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "alchemydrop-core",
  "bytes",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "alchemydrop-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "base64",

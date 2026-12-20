@@ -65,12 +65,14 @@ function useWidth(ref: React.RefObject<HTMLElement | null>): number {
   return width;
 }
 
-function metaLine(e: EntryDto): string {
+/** Second line of a row or tile. A cloud placeholder says so: its first download may be slow. */
+export function metaLine(e: EntryDto): string {
   if (e.kind === 'dir') {
     if (e.child_count === undefined) return 'Folder';
     return `${plural(e.child_count, 'file')} · ${formatBytes(e.size)}`;
   }
-  return `${formatBytes(e.size)} · ${typeLabel(e)}`;
+  const base = `${formatBytes(e.size)} · ${typeLabel(e)}`;
+  return e.cloud === true ? `${base} · Cloud file` : base;
 }
 
 interface ItemProps {

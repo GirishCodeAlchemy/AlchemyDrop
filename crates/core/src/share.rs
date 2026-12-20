@@ -387,6 +387,17 @@ pub fn check_root(path: &Path) -> Result<(), ShareError> {
     make_root(path).map(|_| ())
 }
 
+/// Aliases that differ only in case are the same alias on Windows, where the
+/// file system ignores case (two roots `Photos` and `photos` would otherwise
+/// be indistinguishable in a listing).
+fn same_alias(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// Validates one path and turns it into a root (alias assigned later).
 fn make_root(path: &Path) -> Result<(String, ShareRoot), ShareError> {
     let shown = path.display().to_string();
@@ -423,7 +434,7 @@ fn make_root(path: &Path) -> Result<(String, ShareRoot), ShareError> {
     if !(ft.is_file() || ft.is_dir()) {
         return Err(ShareError::Special(shown));
     }
-    if !vfs::is_shareable(&meta, canonical.file_name().unwrap_or_default()) {
+    if !vfs::is_shareable(&canonical, &meta, canonical.file_name().unwrap_or_default()) {
         return Err(ShareError::Hidden(shown));
     }
     let kind = if ft.is_dir() {
@@ -431,13 +442,17 @@ fn make_root(path: &Path) -> Result<(String, ShareRoot), ShareError> {
     } else {
         EntryKind::File
     };
+    let id = vfs::id_of(&canonical, &meta).map_err(|_| ShareError::Unreadable {
+        path: shown.clone(),
+        reason: "the file identity could not be read".to_string(),
+    })?;
     Ok((
         name.clone(),
         ShareRoot {
             alias: name,
             canonical,
             kind,
-            id: FileId::of(&meta),
+            id,
         },
     ))
 }
@@ -483,7 +498,7 @@ impl ShareRegistry {
             }
             // Alias collisions get " (2)", " (3)", …
             let mut n = 2;
-            while roots.iter().any(|r| r.alias == root.alias) {
+            while roots.iter().any(|r| same_alias(&r.alias, &root.alias)) {
                 root.alias = format!("{name} ({n})");
                 n += 1;
             }

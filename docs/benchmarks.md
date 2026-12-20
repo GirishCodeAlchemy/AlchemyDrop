@@ -40,6 +40,20 @@ TLS handshake plus one `/healthz` request on a fresh connection (rustls client, 
 
 Not measured (needs a second machine or a long run): `get` of a 5 GB mixed folder over a real LAN, HTTP versus HTTPS on Wi-Fi, and `get` against a browser download of the same folder. The only large transfer exercised by the test suite is a 3 GiB sparse file (the whole `crates/client/tests/get.rs` file runs in about 9 s in a debug build).
 
+## Windows (M9)
+
+**Not measured.** M9 was written on a Mac with no Windows machine, no `iperf3` peer and no second device, so there are
+no Windows numbers for wired or Wi-Fi links and the "at least 90 % of `iperf3` on wired 1 GbE from a Windows sender"
+target is unverified. The transfer path was not changed for Windows except that file reads use positional reads
+(`seek_read`) on the handle opened with `FILE_FLAG_OPEN_REPARSE_POINT` and the listener uses `SO_EXCLUSIVEADDRUSE`;
+neither is expected to matter for throughput, but that is an expectation, not a measurement.
+
+To fill this in on a Windows pair (wired and Wi-Fi): `iperf3 -s` on the receiver, `iperf3 -c <ip> -t 30` on the sender
+(download iperf3 for Windows yourself; it is not part of this repository), then `cargo xtask bench --remote <ip>` with
+the release exe, and append rows here (date, commit, Windows build, link, iperf3 MB/s, alchemydrop MB/s, ratio, sender
+peak RSS). Also try the same transfer with Microsoft Defender real-time scanning on: it scans files as they are read
+and can cost a large share of the throughput on a fast link, so note whether it was on.
+
 ## Linux (M8)
 
 **Not measured.** M8 was written on a Mac with no Linux machine, no `iperf3` peer and no second device, so there are no

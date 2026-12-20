@@ -93,19 +93,31 @@ fn humanize(d: Duration) -> String {
     }
 }
 
-/// The terminal rendering of a QR code (Unicode half blocks, with quiet zone).
+/// The terminal rendering of a QR code with quiet zone: Unicode half blocks,
+/// or `##` pairs when [`crate::term::qr_ascii`] is set (legacy Windows console,
+/// `--qr-ascii`).
 pub fn qr_lines(url: &str) -> Vec<String> {
+    qr_lines_styled(url, crate::term::qr_ascii())
+}
+
+/// [`qr_lines`] with an explicit style.
+pub fn qr_lines_styled(url: &str, ascii: bool) -> Vec<String> {
     use qrcode::{render::unicode, EcLevel, QrCode};
-    QrCode::with_error_correction_level(url.as_bytes(), EcLevel::L)
-        .map(|code| {
-            code.render::<unicode::Dense1x2>()
-                .quiet_zone(true)
-                .build()
-                .lines()
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    let Ok(code) = QrCode::with_error_correction_level(url.as_bytes(), EcLevel::L) else {
+        return Vec::new();
+    };
+    let text = if ascii {
+        // Two characters per module and one row per module look square.
+        code.render::<&str>()
+            .dark_color("##")
+            .light_color("  ")
+            .quiet_zone(true)
+            .module_dimensions(1, 1)
+            .build()
+    } else {
+        code.render::<unicode::Dense1x2>().quiet_zone(true).build()
+    };
+    text.lines().map(str::to_string).collect()
 }
 
 fn print_qr(url: &str) {
@@ -303,6 +315,21 @@ mod tests {
             !lines.iter().any(|l| l.contains("sid-1")),
             "session ids stay out of logs"
         );
+    }
+
+    #[test]
+    fn the_ascii_qr_uses_only_plain_characters() {
+        let url = "http://192.168.1.20:47800/s/abcdEFGH#k=0123456789abcdefghijkl";
+        let lines = qr_lines_styled(url, true);
+        assert!(lines.len() > 20);
+        assert!(lines.iter().all(|l| l.is_ascii()), "no block characters");
+        assert!(lines.iter().any(|l| l.contains("##")));
+        let width = lines[0].chars().count();
+        assert!(lines.iter().all(|l| l.chars().count() == width));
+        // two columns per module: the picture is wider than tall by about 2:1
+        assert!(width >= lines.len() * 2 - 2, "{width} x {}", lines.len());
+        // the block style is not ASCII
+        assert!(qr_lines_styled(url, false).iter().any(|l| !l.is_ascii()));
     }
 
     #[test]

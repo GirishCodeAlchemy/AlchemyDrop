@@ -22,6 +22,23 @@ binary changed.
 Uninstall: `sh install.sh --uninstall` (or delete the binary). Settings live in
 `~/Library/Application Support/alchemydrop/` (`alchemydrop config list` prints the exact path).
 
+### Windows 10 / 11 (x86_64)
+
+```powershell
+$env:ALCHEMYDROP_RELEASE_BASE = 'https://<your-github-host>/<org>/alchemydrop/releases'
+Invoke-WebRequest "$env:ALCHEMYDROP_RELEASE_BASE/latest/download/install.ps1" -OutFile install.ps1   # add -Headers for a private repository
+.\install.ps1        # -Version 1.2.0 for a specific release, -Uninstall to remove, -NoPath to leave PATH alone
+```
+
+`install.ps1` downloads `alchemydrop-<version>-windows-x86_64.zip` and `SHA256SUMS`, verifies the checksum with
+`Get-FileHash`, installs to `%LOCALAPPDATA%\Programs\AlchemyDrop`, adds that folder to your **user** PATH (never the
+machine PATH), removes the download mark and needs no administrator rights. If scripts are blocked, run it with
+`powershell -ExecutionPolicy Bypass -File .\install.ps1`. Manually: unzip anywhere, run `alchemydrop.exe`.
+The exe is not code-signed: SmartScreen shows "More info > Run anyway" for a browser download. The window needs the
+WebView2 runtime (part of Windows 11 and current Windows 10); without it `--ui` falls back to `--browser`.
+The first time it listens Windows asks to allow network access: tick **Private networks**. Settings live in
+`%APPDATA%\alchemydrop\` (`alchemydrop config list` prints the exact path).
+
 ## Share something
 
 ```
@@ -33,7 +50,9 @@ Files and folders are shared by name; a folder shows up as a top-level item. The
 on the same network. Anything after `#` is the secret: treat the whole link like a password.
 
 What is **never** shared, whatever you pass: files and folders whose name starts with `.`, items macOS marks hidden
-(`.DS_Store`, `._*`, ...), every symbolic link, and special files (sockets, devices). Passing a hidden path or a
+(`.DS_Store`, `._*`, ...), every symbolic link, and special files (sockets, devices). On Windows also hidden and
+system files, junctions and mount points, `desktop.ini`, `Thumbs.db`, and names Windows treats specially (`CON`,
+`a.txt:stream`, names ending in a dot or a space). OneDrive-style cloud placeholders are shared and marked "Cloud file". Passing a hidden path or a
 symlink as a root is refused with an error.
 
 ## Modes

@@ -5,6 +5,7 @@ use super::{
     checks::{ADMIN_PORT, LAN_PORT},
     linux::{self, LinuxEnv},
     model::{Build, ConfigFacts, FirewallFacts, PortFact, PortState, TlsFacts},
+    windows::{self, WindowsEnv},
 };
 use crate::version;
 use alchemydrop_core::config::{Config, KEYS};
@@ -53,11 +54,33 @@ pub fn linux() -> Option<LinuxEnv> {
     cfg!(target_os = "linux").then(linux::read_env)
 }
 
-/// Asks the firewall: the macOS application firewall (`socketfilterfw`) or,
-/// on Linux, `ufw` and `firewalld`. Read-only queries only.
+/// Windows-only facts: WebView2, VPN adapters, identity folder ACL (read-only).
+pub fn windows() -> Option<WindowsEnv> {
+    if !cfg!(windows) {
+        return None;
+    }
+    #[cfg(feature = "tls")]
+    let identity_dir = alchemydrop_core::tls::Store::default_location()
+        .ok()
+        .map(|s| s.dir().to_path_buf())
+        .filter(|d| d.exists());
+    #[cfg(not(feature = "tls"))]
+    let identity_dir: Option<std::path::PathBuf> = None;
+    Some(windows::read_env(
+        identity_dir.as_deref(),
+        cfg!(feature = "gui"),
+    ))
+}
+
+/// Asks the firewall: the macOS application firewall (`socketfilterfw`), on
+/// Linux `ufw` and `firewalld`, on Windows `netsh advfirewall`. Read-only
+/// queries only.
 pub fn firewall() -> FirewallFacts {
     if cfg!(target_os = "linux") {
         return FirewallFacts::Linux(linux::query_firewall());
+    }
+    if cfg!(windows) {
+        return FirewallFacts::Windows(windows::query_firewall());
     }
     if !cfg!(target_os = "macos") {
         return FirewallFacts::NotApplicable(std::env::consts::OS.to_string());

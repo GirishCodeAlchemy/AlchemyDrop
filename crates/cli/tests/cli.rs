@@ -436,6 +436,7 @@ fn zero_download_limit_is_a_usage_error() {
 }
 
 /// A running `alchemydrop` with both output streams captured.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only tests below spawn the binary
 struct Spawned {
     child: Child,
     stdout: Arc<Mutex<Vec<String>>>,
@@ -450,6 +451,7 @@ impl Drop for Spawned {
 }
 
 impl Spawned {
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn wait_for(lines: &Arc<Mutex<Vec<String>>>, needle: &str, within: Duration) -> String {
         let deadline = Instant::now() + within;
         loop {
@@ -485,6 +487,7 @@ impl Spawned {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only tests below spawn the binary
 fn spawn_capturing(args: &[&str], envs: &[(&str, &str)]) -> Spawned {
     let exe = assert_cmd::cargo::cargo_bin("alchemydrop");
     let mut child = StdCommand::new(exe)
@@ -518,6 +521,7 @@ fn spawn_capturing(args: &[&str], envs: &[(&str, &str)]) -> Spawned {
 }
 
 /// The loopback authority in `Open this address in your browser: http://127.0.0.1:PORT/admin#t=…`.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only tests below spawn the binary
 fn dashboard_authority(line: &str) -> String {
     let url = line
         .split_whitespace()

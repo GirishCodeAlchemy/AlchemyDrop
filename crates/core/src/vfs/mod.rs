@@ -25,7 +25,7 @@ pub mod walk;
 pub(crate) use listcache::{ListCache, ListKey};
 
 use crate::{
-    platform::{self, FileId},
+    platform::{self, winrules, FileId},
     share::Share,
     util,
 };
@@ -34,7 +34,7 @@ use std::{
     ffi::OsStr,
     fs::{File, Metadata},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
@@ -52,14 +52,15 @@ pub const MAX_PAGE: u16 = 1000;
 
 /// Names that never exist for receivers (compared case-insensitively):
 /// macOS (`.DS_Store`, `Icon\r`), Windows (`Thumbs.db`, `desktop.ini`,
-/// `$RECYCLE.BIN`) and Linux (`lost+found`; `.directory` and `.Trash-<uid>` are
+/// `$RECYCLE.BIN`, `System Volume Information`) and Linux (`lost+found`; `.directory` and `.Trash-<uid>` are
 /// already excluded by the leading dot). The list is the same on every OS so a
 /// tree looks identical to receivers no matter where it is shared from.
-const JUNK_NAMES: [&str; 6] = [
+const JUNK_NAMES: [&str; 7] = [
     ".ds_store",
     "thumbs.db",
     "desktop.ini",
     "$recycle.bin",
+    "system volume information",
     "lost+found",
     "icon\r",
 ];
@@ -91,6 +92,11 @@ impl VfsError {
             | io::ErrorKind::NotADirectory
             | io::ErrorKind::InvalidInput => Self::NotFound,
             _ if e.raw_os_error() == Some(libc::ELOOP) => Self::NotFound,
+            // Windows: ERROR_INVALID_NAME, ERROR_BAD_PATHNAME,
+            // ERROR_FILENAME_EXCED_RANGE, ERROR_DIRECTORY.
+            _ if cfg!(windows) && matches!(e.raw_os_error(), Some(123 | 161 | 206 | 267)) => {
+                Self::NotFound
+            }
             _ => Self::Io(e),
         }
     }
@@ -122,6 +128,10 @@ pub struct Entry {
     pub mime: Option<String>,
     /// Number of children (directories; `None` until the index exists).
     pub child_count: Option<u32>,
+    /// A cloud placeholder (OneDrive Files On-Demand and similar): the file is
+    /// listed but may not be stored locally, so downloading it can be slow
+    /// while the sync client fetches it. Always false outside Windows.
+    pub cloud: bool,
 }
 
 /// Result of resolving a virtual path.
@@ -212,17 +222,33 @@ pub struct Page {
 
 /// The single "does this entry exist for receivers?" predicate.
 ///
-/// `meta` must come from `lstat` (never `stat`) so symlinks are visible.
+/// `meta` must come from `lstat` (never `stat`) so symlinks are visible, and
+/// `path` is where it was read from: on Windows a reparse point is confirmed
+/// by opening the entry and looking at its tag (only cloud tags pass, ADR
+/// 0008); on Unix the path is not used.
 #[must_use]
-pub fn is_shareable(meta: &Metadata, name: &OsStr) -> bool {
+pub fn is_shareable(path: &Path, meta: &Metadata, name: &OsStr) -> bool {
     let ft = meta.file_type();
     if ft.is_symlink() || !(ft.is_file() || ft.is_dir()) {
         return false;
     }
-    // Non-UTF-8 names are shareable (ADR 0006). Invalid bytes can never be a
-    // dot, a control character or part of a junk name, so the policy can be
-    // applied to the lossy text.
-    is_shareable_name(&name.to_string_lossy()) && !platform::has_hidden_flag(meta)
+    // Non-UTF-8 names are shareable on Unix (ADR 0006). Invalid bytes can never
+    // be a dot, a control character or part of a junk name, so the policy can
+    // be applied to the lossy text. A Windows name with an unpaired surrogate
+    // has no faithful text form at all, so it is not shared there.
+    if cfg!(windows) && name.to_str().is_none() {
+        return false;
+    }
+    let text = name.to_string_lossy();
+    if !is_shareable_name(&text) || platform::has_hidden_flag(meta) {
+        return false;
+    }
+    // Device names, trailing dots/spaces and the like cannot be addressed on
+    // Windows (and would alias other files), so they do not exist there.
+    if cfg!(windows) && !winrules::component_ok(&text) {
+        return false;
+    }
+    platform::reparse_ok(path, meta)
 }
 
 /// Name-only part of [`is_shareable`].
@@ -245,11 +271,39 @@ pub fn is_shareable_name(name: &str) -> bool {
 ///
 /// `""` is the virtual root and yields no components. Absolute paths, empty,
 /// `.`/`..` and dot-prefixed components, NUL, control characters, `\` and `:`
-/// are all rejected.
+/// are all rejected. On Windows the stricter [`split_vpath_windows`] rules
+/// apply as well.
 ///
 /// # Errors
 /// [`VfsError::NotFound`] for anything malformed.
 pub fn split_vpath(raw: &str) -> Result<Vec<&str>, VfsError> {
+    if cfg!(windows) {
+        split_vpath_windows(raw)
+    } else {
+        split_vpath_common(raw)
+    }
+}
+
+/// [`split_vpath`] plus the Windows naming rules ([`winrules::component_refusal`]:
+/// alternate data streams, device names, `* ? " < > |`, trailing dots and
+/// spaces, NTFS metadata names). This is what a Windows sender runs; it is
+/// compiled everywhere so the traversal corpus can be tested on every OS.
+///
+/// 8.3 short names (`PROGRA~1`) are *not* refused here (a real file may be
+/// called `report~1.txt`); [`resolve`] compares them with the on-disk long
+/// name.
+///
+/// # Errors
+/// [`VfsError::NotFound`] for anything malformed.
+pub fn split_vpath_windows(raw: &str) -> Result<Vec<&str>, VfsError> {
+    let comps = split_vpath_common(raw)?;
+    if comps.iter().any(|c| !winrules::component_ok(c)) {
+        return Err(VfsError::NotFound);
+    }
+    Ok(comps)
+}
+
+fn split_vpath_common(raw: &str) -> Result<Vec<&str>, VfsError> {
     if raw.len() > MAX_VPATH_LEN {
         return Err(VfsError::NotFound);
     }
@@ -288,6 +342,14 @@ fn lstat(path: &std::path::Path) -> Result<Metadata, VfsError> {
     })
 }
 
+/// Identity of the entry just seen by [`lstat`]. Failure means "not reachable".
+pub(crate) fn id_of(path: &Path, meta: &Metadata) -> Result<FileId, VfsError> {
+    platform::path_id(path, meta).map_err(|e| {
+        tracing::trace!(kind = ?e.kind(), "file identity unavailable during resolve");
+        VfsError::NotFound
+    })
+}
+
 /// Resolves an untrusted virtual path inside `share`.
 ///
 /// # Errors
@@ -307,7 +369,7 @@ pub fn resolve(share: &Share, raw: &str) -> Result<Target, VfsError> {
     let mut path = root.canonical.clone();
     let mut meta = lstat(&path)?;
     let ft = meta.file_type();
-    if ft.is_symlink() || !(ft.is_file() || ft.is_dir()) || FileId::of(&meta) != root.id {
+    if ft.is_symlink() || !(ft.is_file() || ft.is_dir()) || id_of(&path, &meta)? != root.id {
         return Err(VfsError::NotFound);
     }
     for comp in rest {
@@ -319,15 +381,25 @@ pub fn resolve(share: &Share, raw: &str) -> Result<Target, VfsError> {
         let name = names::decode(comp).ok_or(VfsError::NotFound)?;
         path.push(&name);
         meta = lstat(&path)?;
-        if !is_shareable(&meta, &name) {
+        if !is_shareable(&path, &meta, &name) {
+            return Err(VfsError::NotFound);
+        }
+        // A short name (`PROGRA~1`) is an alias of another entry: serving it
+        // would let one file be reached under two names, so only a component
+        // that is also the on-disk long name passes (ADR 0008).
+        if cfg!(windows)
+            && winrules::short_name_suspect(comp)
+            && !platform::is_long_name(&path, comp)
+        {
             return Err(VfsError::NotFound);
         }
     }
+    let id = id_of(&path, &meta)?;
     Ok(Target::Node(Resolved {
         vpath: comps.join("/"),
         path,
         kind: kind_of(&meta),
-        id: FileId::of(&meta),
+        id,
         meta,
     }))
 }
@@ -351,6 +423,7 @@ fn entry_for(name: &str, vpath: String, meta: &Metadata) -> Entry {
                 .to_string()
         }),
         child_count: None,
+        cloud: platform::is_cloud(meta),
     }
 }
 
@@ -368,6 +441,7 @@ pub fn stat(share: &Share, raw: &str) -> Result<Entry, VfsError> {
             modified_ms: None,
             mime: None,
             child_count: u32::try_from(share.roots.len()).ok(),
+            cloud: false,
         }),
         Target::Node(r) => {
             let name = names::display_last(&r.vpath).into_owned();
@@ -443,7 +517,7 @@ pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsErro
             let mut v = Vec::with_capacity(share.roots.len());
             for root in &share.roots {
                 if let Ok(meta) = std::fs::symlink_metadata(&root.canonical) {
-                    if FileId::of(&meta) == root.id {
+                    if id_of(&root.canonical, &meta).is_ok_and(|id| id == root.id) {
                         v.push(entry_for(&root.alias, root.alias.clone(), &meta));
                     }
                 }
@@ -478,7 +552,7 @@ pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsErro
                     let file_name = item.file_name();
                     // `DirEntry::metadata` does not follow symlinks.
                     let Ok(meta) = item.metadata() else { continue };
-                    if !is_shareable(&meta, &file_name) {
+                    if !is_shareable(&item.path(), &meta, &file_name) {
                         continue;
                     }
                     v.push(entry_for(
@@ -537,7 +611,8 @@ pub fn open_for_read(resolved: &Resolved) -> Result<(File, FileMeta), VfsError> 
     }
     let file = platform::open_read_nofollow(&resolved.path).map_err(VfsError::from_io)?;
     let meta = file.metadata().map_err(VfsError::from_io)?;
-    if !meta.is_file() || FileId::of(&meta) != resolved.id {
+    let id = platform::file_id(&file, &meta).map_err(VfsError::from_io)?;
+    if !meta.is_file() || id != resolved.id {
         return Err(VfsError::NotFound);
     }
     if meta.len() >= SEQUENTIAL_HINT_MIN {
@@ -553,7 +628,7 @@ pub fn open_for_read(resolved: &Resolved) -> Result<(File, FileMeta), VfsError> 
             len: meta.len(),
             modified,
             mtime_ns,
-            id: FileId::of(&meta),
+            id,
         },
     ))
 }

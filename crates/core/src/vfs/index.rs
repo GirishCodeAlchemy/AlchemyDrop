@@ -365,6 +365,8 @@ fn hit_from(tree: &Tree, idx: u32) -> Hit {
         modified_ms: Some(n.mtime_ms),
         mime: is_file.then(|| mime_of(&shown)),
         child_count: (!is_file).then_some(n.files),
+        // The compact index does not keep the placeholder flag; listings do.
+        cloud: false,
     }
 }
 
@@ -464,7 +466,7 @@ fn build(roots: &[ShareRoot], cap: usize, cancel: &CancellationToken) -> (Tree, 
         for entry in read.flatten() {
             let file_name = entry.file_name();
             let Ok(meta) = entry.metadata() else { continue };
-            if !is_shareable(&meta, &file_name) {
+            if !is_shareable(&entry.path(), &meta, &file_name) {
                 continue;
             }
             kids.push((names::encode(&file_name), file_name, meta));
@@ -572,7 +574,7 @@ pub fn live_search(
         for entry in read.flatten() {
             let file_name = entry.file_name();
             let Ok(meta) = entry.metadata() else { continue };
-            if !is_shareable(&meta, &file_name) {
+            if !is_shareable(&entry.path(), &meta, &file_name) {
                 continue;
             }
             let name = names::display(&file_name);

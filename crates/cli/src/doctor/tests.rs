@@ -176,3 +176,81 @@ fn the_linux_report_has_the_extra_checks_and_a_stable_shape() {
     assert!(text.contains("Windows Subsystem for Linux"), "{text}");
     assert!(!text.contains("macOS application firewall"), "{text}");
 }
+
+/// A Windows 11 machine on a Public network with a VPN adapter, no WebView2
+/// and an identity folder readable by every local user: every Windows-only
+/// check and its JSON shape.
+fn windows_sample() -> Report {
+    use super::{
+        linux::CommandResult,
+        windows::{WindowsEnv, WindowsFirewall},
+    };
+    let mut f = healthy();
+    f.build.os = "Windows 11 Pro 23H2".into();
+    f.build.arch = "x86_64".into();
+    f.firewall = super::model::FirewallFacts::Windows(WindowsFirewall {
+        netsh: CommandResult::Ran {
+            code: Some(0),
+            stdout: "\r\nPublic Profile Settings: \r\n----------------------------------------------------------------------\r\nState                                 ON\r\nFirewall Policy                       BlockInbound,AllowOutbound\r\n\r\nOk.\r\n".into(),
+            stderr: String::new(),
+        },
+    });
+    f.windows = Some(WindowsEnv {
+        webview2: None,
+        gui_build: true,
+        ipconfig: Some("Ethernet adapter Ethernet 2:\r\n\r\n   Description . . . . . . . . . . . : TAP-Windows Adapter V9\r\n".into()),
+        identity_icacls: Some("D:\\identity BUILTIN\\Users:(OI)(CI)(RX)\r\n             DESKTOP-1\\me:(OI)(CI)(F)\r\n".into()),
+    });
+    Report::new(f.build.clone(), evaluate(&f))
+}
+
+#[test]
+fn the_windows_report_has_the_extra_checks_and_a_stable_shape() {
+    let report = windows_sample();
+    let value: serde_json::Value = serde_json::from_str(&report.render_json()).unwrap();
+    let ids: Vec<&str> = value["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "interfaces",
+            "ports",
+            "local_reachability",
+            "firewall",
+            "peer_reachability",
+            "disk_read",
+            "tls_identity",
+            "config",
+            "webview2",
+            "vpn_adapters",
+            "identity_permissions",
+            "versions"
+        ]
+    );
+    // Additive change: the schema number stays 1.
+    assert_eq!(value["schema"], 1);
+
+    let json = format!("{}\n", report.render_json());
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots/doctor-report-windows.json");
+    if std::env::var_os("UPDATE_SNAPSHOT").is_some() {
+        std::fs::write(&path, &json).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        json, committed,
+        "Windows doctor JSON changed; rerun with UPDATE_SNAPSHOT=1 if intended"
+    );
+
+    let text = report.render_text();
+    assert!(text.contains("Windows Defender Firewall:"), "{text}");
+    assert!(text.contains("Public"), "{text}");
+    assert!(text.contains("never changes"), "{text}");
+    assert!(text.contains("WebView2"), "{text}");
+    assert!(text.contains("TAP-Windows"), "{text}");
+    assert!(!text.contains("macOS application firewall"), "{text}");
+}
