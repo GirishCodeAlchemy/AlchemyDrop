@@ -2,11 +2,19 @@
 #
 # * macOS: aarch64 + x86_64 builds -> `lipo` universal -> strip -> ad-hoc codesign
 #   (`codesign -s -`, NOT a Developer ID signature and NOT notarized) -> tar.gz.
-# * Linux / Windows rows (M8 / M9) plug into the `build` matrix; add their archive
-#   name to the `Checksums` step pattern.
+# * Linux GUI (glibc, built on Ubuntu 22.04 so glibc 2.35 is the floor; needs
+#   WebKitGTK 4.1 + GTK 3 at runtime): x86_64 on `ubuntu-22.04`, aarch64 natively on
+#   `ubuntu-22.04-arm` (no cross toolchain, so the arm64 WebKitGTK dev packages come
+#   from apt like on x86_64). -> alchemydrop-<ver>-linux-{x86_64,aarch64}.tar.gz
+# * Linux headless (static musl, no GUI): `--no-default-features --features tls`,
+#   built with `musl-tools` (musl-gcc) as the C compiler for aws-lc-sys, also natively
+#   per architecture. Verified static with `file` + `ldd` before packaging.
+#   -> alchemydrop-headless-<ver>-linux-{x86_64,aarch64}-musl.tar.gz
+# * Every Linux artifact is smoke tested (scripts/smoke-test.sh) before it is uploaded.
+# * Windows (M9) plugs into the `build` matrix; add its archive name to the `Checksums` step.
 # * No secrets are used. Publishing uses the workflow's own GITHUB_TOKEN.
 #
-# Tags containing a `-` (for example v1.0.0-rc.1) are published as pre-releases.
+# Tags containing a `-` (for example v1.1.0-rc.1) are published as pre-releases.
 name: release
 
 on:
@@ -28,12 +36,31 @@ jobs:
       matrix:
         include:
           - name: macos
+            kind: macos
             os: macos-14
             targets: aarch64-apple-darwin x86_64-apple-darwin
-          # - name: linux     # M8
-          #   os: ubuntu-22.04
-          #   targets: x86_64-unknown-linux-gnu
+          - name: linux-gui-x86_64
+            kind: linux-gui
+            os: ubuntu-22.04
+            arch: x86_64
+            targets: x86_64-unknown-linux-gnu
+          - name: linux-gui-aarch64
+            kind: linux-gui
+            os: ubuntu-22.04-arm
+            arch: aarch64
+            targets: aarch64-unknown-linux-gnu
+          - name: linux-headless-x86_64
+            kind: linux-headless
+            os: ubuntu-22.04
+            arch: x86_64
+            targets: x86_64-unknown-linux-musl
+          - name: linux-headless-aarch64
+            kind: linux-headless
+            os: ubuntu-22.04-arm
+            arch: aarch64
+            targets: aarch64-unknown-linux-musl
           # - name: windows   # M9
+          #   kind: windows
           #   os: windows-2022
           #   targets: x86_64-pc-windows-msvc
     steps:
@@ -49,6 +76,21 @@ jobs:
             exit 1
           fi
 
+      - name: Linux GUI build dependencies (Tauri / WebKitGTK 4.1)
+        if: matrix.kind == 'linux-gui'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Linux headless build dependencies (musl C toolchain for aws-lc-sys)
+        if: matrix.kind == 'linux-headless'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          triple="${{ matrix.targets }}"
+          echo "CC_${triple//-/_}=musl-gcc" >> "$GITHUB_ENV"
+
       - name: Rust toolchain (from rust-toolchain.toml) and targets
         shell: bash
         run: |
@@ -62,6 +104,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
 
       - name: Web assets
         run: cargo xtask web
@@ -71,10 +115,12 @@ jobs:
         run: |
           # reproducible build date: the commit time of the tag
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          for t in ${{ matrix.targets }}; do cargo xtask dist --target "$t"; done
+          flavour=""
+          if [ "${{ matrix.kind }}" = "linux-headless" ]; then flavour="--headless"; fi
+          for t in ${{ matrix.targets }}; do cargo xtask dist --target "$t" $flavour; done
 
       - name: Package (macOS universal, strip, ad-hoc sign)
-        if: matrix.name == 'macos'
+        if: matrix.kind == 'macos'
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -93,15 +139,80 @@ jobs:
           "dist/$name/alchemydrop" --version
           tar -czf "dist/$name.tar.gz" -C dist "$name"
 
+      - name: Package and smoke test (Linux GUI, glibc)
+        if: matrix.kind == 'linux-gui'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="alchemydrop-${version}-linux-${{ matrix.arch }}"
+          bin="target/dist/alchemydrop-${{ matrix.targets }}"
+          mkdir -p "dist/$name"
+          cp "$bin" "dist/$name/alchemydrop"
+          cp README.md LICENSE "dist/$name/"
+          file "dist/$name/alchemydrop"
+          ldd "dist/$name/alchemydrop" | tee /tmp/ldd.txt
+          grep -q 'libwebkit2gtk-4.1' /tmp/ldd.txt   # the GUI flavour links WebKitGTK 4.1
+          # glibc floor: nothing newer than the 2.35 of Ubuntu 22.04 may be required
+          newest="$(objdump -T "dist/$name/alchemydrop" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+          echo "newest glibc symbol version required: $newest"
+          [ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -n 1)" = "2.35" ]
+          # no display in CI: `--ui` must fall back and keep serving
+          sh scripts/smoke-test.sh --ui-fallback "dist/$name/alchemydrop"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+
+      - name: Package and smoke test (Linux headless, static musl)
+        if: matrix.kind == 'linux-headless'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="alchemydrop-headless-${version}-linux-${{ matrix.arch }}-musl"
+          bin="target/dist/alchemydrop-${{ matrix.targets }}"
+          mkdir -p "dist/$name"
+          cp "$bin" "dist/$name/alchemydrop"
+          cp README.md LICENSE "dist/$name/"
+          cargo xtask verify-static "dist/$name/alchemydrop"
+          sh scripts/smoke-test.sh --ui-fallback "dist/$name/alchemydrop"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.name }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  # The headless artifacts must also run on a bare Debian 12 and on Alpine, where
+  # none of the build runner's libraries exist.
+  verify-headless:
+    name: headless artifact runs on ${{ matrix.image }} (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64, image: "debian:12-slim" }
+          - { runner: ubuntu-22.04, arch: x86_64, image: "alpine:3.20" }
+          - { runner: ubuntu-22.04-arm, arch: aarch64, image: "debian:12-slim" }
+          - { runner: ubuntu-22.04-arm, arch: aarch64, image: "alpine:3.20" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: archive-linux-headless-${{ matrix.arch }}
+          path: dist
+      - name: Unpack and run inside the image (--version, doctor --json, share + /healthz)
+        run: |
+          mkdir -p unpacked && tar -xzf dist/*.tar.gz -C unpacked --strip-components=1
+          docker run --rm -v "$PWD/unpacked:/opt/ad:ro" -v "$PWD/scripts:/opt/scripts:ro" "${{ matrix.image }}" sh -c '
+            set -e
+            if command -v apk >/dev/null; then apk add --no-cache curl python3 >/dev/null; else apt-get update -qq && apt-get install -y -qq curl python3 >/dev/null; fi
+            /opt/ad/alchemydrop --version
+            sh /opt/scripts/smoke-test.sh --ui-fallback /opt/ad/alchemydrop
+          '
+
   publish:
     name: publish release
-    needs: build
+    needs: [build, verify-headless]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -115,6 +226,8 @@ jobs:
       - name: Checksums
         run: |
           cd dist
+          # one macOS + two Linux GUI + two Linux headless archives
+          [ "$(ls alchemydrop-*.tar.gz | wc -l)" -eq 5 ] || { echo "expected 5 archives" >&2; ls; exit 1; }
           sha256sum alchemydrop-*.tar.gz | tee SHA256SUMS
           # the installer is published next to the archives
           cp ../scripts/install.sh install.sh

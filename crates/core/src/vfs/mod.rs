@@ -10,9 +10,15 @@
 //!
 //! Every failure that could reveal *why* something is unreachable collapses
 //! to [`VfsError::NotFound`].
+//!
+//! Names that are not valid UTF-8 (possible on Linux) are shown with a lossy
+//! display name but addressed through a reversible escape in the vpath
+//! ([`names`], ADR 0006); [`resolve`] decodes each component back to the exact
+//! on-disk bytes.
 
 pub mod index;
 mod listcache;
+pub mod names;
 mod sort;
 pub mod walk;
 
@@ -44,7 +50,11 @@ pub const DEFAULT_PAGE: u16 = 500;
 /// Largest page a client may request.
 pub const MAX_PAGE: u16 = 1000;
 
-/// Names that never exist for receivers (compared case-insensitively).
+/// Names that never exist for receivers (compared case-insensitively):
+/// macOS (`.DS_Store`, `Icon\r`), Windows (`Thumbs.db`, `desktop.ini`,
+/// `$RECYCLE.BIN`) and Linux (`lost+found`; `.directory` and `.Trash-<uid>` are
+/// already excluded by the leading dot). The list is the same on every OS so a
+/// tree looks identical to receivers no matter where it is shared from.
 const JUNK_NAMES: [&str; 6] = [
     ".ds_store",
     "thumbs.db",
@@ -209,11 +219,10 @@ pub fn is_shareable(meta: &Metadata, name: &OsStr) -> bool {
     if ft.is_symlink() || !(ft.is_file() || ft.is_dir()) {
         return false;
     }
-    let Some(name) = name.to_str() else {
-        // Non-UTF-8 names are skipped in v1 (see docs/PROGRESS.md; revisited in M8).
-        return false;
-    };
-    is_shareable_name(name) && !platform::has_hidden_flag(meta)
+    // Non-UTF-8 names are shareable (ADR 0006). Invalid bytes can never be a
+    // dot, a control character or part of a junk name, so the policy can be
+    // applied to the lossy text.
+    is_shareable_name(&name.to_string_lossy()) && !platform::has_hidden_flag(meta)
 }
 
 /// Name-only part of [`is_shareable`].
@@ -305,9 +314,12 @@ pub fn resolve(share: &Share, raw: &str) -> Result<Target, VfsError> {
         if !meta.is_dir() {
             return Err(VfsError::NotFound);
         }
-        path.push(comp);
+        // Only the canonical escape form decodes, so every on-disk name has
+        // exactly one vpath (and `..`, `/`, `.` cannot be smuggled in escaped).
+        let name = names::decode(comp).ok_or(VfsError::NotFound)?;
+        path.push(&name);
         meta = lstat(&path)?;
-        if !is_shareable(&meta, OsStr::new(comp)) {
+        if !is_shareable(&meta, &name) {
             return Err(VfsError::NotFound);
         }
     }
@@ -358,7 +370,7 @@ pub fn stat(share: &Share, raw: &str) -> Result<Entry, VfsError> {
             child_count: u32::try_from(share.roots.len()).ok(),
         }),
         Target::Node(r) => {
-            let name = r.vpath.rsplit('/').next().unwrap_or_default().to_string();
+            let name = names::display_last(&r.vpath).into_owned();
             Ok(entry_for(&name, r.vpath.clone(), &r.meta))
         }
     }
@@ -397,6 +409,9 @@ fn compare(a: &Entry, b: &Entry, req: &PageRequest) -> Ordering {
             .cmp(&b.modified_ms)
             .then_with(|| natural_cmp(&a.name, &b.name)),
     };
+    // Names that differ only in case (or only in bytes that display alike)
+    // must still sort deterministically, or paging could repeat/skip them.
+    let primary = primary.then_with(|| a.vpath.cmp(&b.vpath));
     match req.order {
         SortOrder::Asc => primary,
         SortOrder::Desc => primary.reverse(),
@@ -466,10 +481,11 @@ pub fn list(share: &Share, raw: &str, req: &PageRequest) -> Result<Page, VfsErro
                     if !is_shareable(&meta, &file_name) {
                         continue;
                     }
-                    let Some(name) = file_name.to_str() else {
-                        continue;
-                    };
-                    v.push(entry_for(name, format!("{}/{name}", r.vpath), &meta));
+                    v.push(entry_for(
+                        &names::display(&file_name),
+                        format!("{}/{}", r.vpath, names::encode(&file_name)),
+                        &meta,
+                    ));
                 }
                 v.sort_by(|a, b| compare(a, b, req));
                 let arc = Arc::new(v);

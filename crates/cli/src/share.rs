@@ -485,11 +485,33 @@ pub async fn wait_for_stop(shutdown: &CancellationToken) {
     }
 }
 
-/// Opens `url` in the default browser. Returns `false` (and prints the
-/// address) when no browser could be launched, or when
+/// Whether trying to open a browser can make sense in this session.
+///
+/// On Linux the `webbrowser` crate falls back to *text-mode* browsers
+/// (`lynx`, `w3m`, ...) when there is no graphical session, which would take
+/// over the terminal of an SSH session or a server. Without `DISPLAY` or
+/// `WAYLAND_DISPLAY` we do not try at all and print the address instead.
+#[must_use]
+pub fn can_open_browser(linux: bool, has_display: bool) -> bool {
+    !linux || has_display
+}
+
+/// Opens `url` in the default browser. Returns `false` (and the caller prints
+/// the address) when no browser could be launched (for example `xdg-open` is
+/// not installed or there is no graphical session), or when
 /// `ALCHEMYDROP_NO_BROWSER` is set (automated tests).
 pub fn open_in_browser(url: &str) -> bool {
     if std::env::var_os("ALCHEMYDROP_NO_BROWSER").is_some() {
+        return false;
+    }
+    let has = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+    if !can_open_browser(
+        cfg!(target_os = "linux"),
+        has("DISPLAY") || has("WAYLAND_DISPLAY"),
+    ) {
+        tracing::info!(
+            "no graphical session (DISPLAY / WAYLAND_DISPLAY unset); not opening a browser"
+        );
         return false;
     }
     if let Err(e) = webbrowser::open(url) {
@@ -497,4 +519,23 @@ pub fn open_in_browser(url: &str) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::can_open_browser;
+
+    #[test]
+    fn a_browser_is_only_attempted_with_a_display_on_linux() {
+        assert!(can_open_browser(true, true));
+        assert!(
+            !can_open_browser(true, false),
+            "SSH/server sessions print the URL"
+        );
+        assert!(
+            can_open_browser(false, false),
+            "macOS and Windows need no display variable"
+        );
+        assert!(can_open_browser(false, true));
+    }
 }

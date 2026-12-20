@@ -490,12 +490,17 @@ impl ZipPlan {
                     current_top.is_none()
                 };
                 if is_top {
-                    let base = item.vpath.rsplit('/').next().unwrap_or_default();
+                    // Top-level names: the alias is plain text; deeper names may carry escapes.
+                    let base = if item.vpath.contains('/') {
+                        vfs::names::zip_component(item.vpath.rsplit('/').next().unwrap_or_default())
+                    } else {
+                        std::borrow::Cow::Borrowed(item.vpath.as_str())
+                    };
                     let is_dir = item.kind == EntryKind::Dir;
-                    let mut name = nfc(base);
+                    let mut name = nfc(&base);
                     let mut n = 2;
                     while used_names.contains(&name) {
-                        name = numbered(&nfc(base), n, is_dir);
+                        name = numbered(&nfc(&base), n, is_dir);
                         n += 1;
                     }
                     used_names.push(name.clone());
@@ -540,7 +545,7 @@ impl ZipPlan {
     pub fn entry_name(&self, e: &PlanEntry) -> String {
         let top = &self.tops[e.top as usize];
         let rest = e.vpath.get(top.prefix_len..).unwrap_or_default();
-        let mut name = format!("{}{}", top.zip_name, nfc(rest));
+        let mut name = format!("{}{}", top.zip_name, nfc(&vfs::names::zip_path(rest)));
         if e.kind == EntryKind::Dir {
             name.push('/');
         }

@@ -3,6 +3,41 @@
 All notable changes to AlchemyDrop are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-19
+
+Linux support. The macOS behaviour is unchanged.
+
+### Added
+- Linux builds for x86_64 and aarch64 in two flavours: **GUI** (glibc 2.35+, needs WebKitGTK 4.1 and GTK 3) and
+  **headless** (fully static musl, no dependencies, `--ui` falls back to the terminal and `--browser`).
+- `scripts/install.sh` detects Linux and picks the flavour (GUI only with glibc 2.35+, WebKitGTK 4.1 and a graphical
+  session; otherwise headless), prints why, and accepts `--gui` / `--headless`.
+- `alchemydrop doctor` on Linux: reads ufw and firewalld without sudo and suggests (never runs) the command to open
+  the port, checks WebKitGTK 4.1 for the GUI build, and warns on WSL. The JSON report gains Linux checks and stays at
+  `schema` 1.
+- Keep-awake during transfers through systemd-logind; one logged warning when it is unavailable.
+- `--browser` prints the dashboard address when there is no graphical session or no `xdg-open`.
+- File names that are not valid UTF-8 are shared and downloaded byte-exact (see ADR 0006); names that differ only in
+  case are separate files.
+- `scripts/smoke-test.sh` (version, `doctor --json`, share, `/healthz`, `get`, `--ui` fallback) run against every
+  release binary; `cargo xtask verify-static`, `cargo xtask dist --headless`.
+- `release.yml` builds and smoke tests the four Linux artifacts natively (x86_64 and aarch64) next to the macOS one,
+  and checks the headless ones on Debian 12 and Alpine. CI gains Ubuntu 24.04, musl and Fedora jobs.
+- `docs/manual-tests/linux.md`, Linux sections in the README and troubleshooting guide, ADRs 0006 and 0007.
+
+### Changed
+- `alchemydrop get` saves bytes that are invalid in a name as `%XX` and maps the internal escape character to `_`.
+- The client sanitiser decodes the escape form of non-UTF-8 names before its traversal and control checks.
+- `posix_fadvise(SEQUENTIAL)` failures are now reported by a checked variant (still ignored at run time).
+
+### Known limitations
+- The Linux build was developed on macOS: it was compiled and tested with fixtures for the Linux targets but has not
+  yet been run on a real Linux machine. See `docs/PROGRESS.md` and `docs/manual-tests/linux.md`.
+- No Linux benchmark numbers yet (`docs/benchmarks.md`).
+- A ZIP that contains names differing only in case, or names with `%XX`, can collide or look odd when extracted on
+  macOS or Windows.
+- Wayland drag and drop depends on the compositor; the picker always works.
+
 ## [1.0.0] - 2026-12-19
 
 First release (macOS). Everything below is new.

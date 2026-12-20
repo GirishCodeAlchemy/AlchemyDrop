@@ -94,3 +94,85 @@ fn the_text_report_shows_status_markers_and_fixes() {
     assert!(text.contains("1 problem(s) to fix"), "{text}");
     assert!(text.contains("read-only"), "{text}");
 }
+
+/// A GUI-flavour report from an Ubuntu machine under WSL with ufw active and
+/// the port closed: every Linux-only check and its JSON shape.
+fn linux_sample() -> Report {
+    use super::linux::{CommandResult, LinuxEnv, LinuxFirewall};
+    let mut f = healthy();
+    f.build.os = "Ubuntu 22.04.4 LTS".into();
+    f.build.arch = "x86_64".into();
+    f.firewall = super::model::FirewallFacts::Linux(LinuxFirewall {
+        ufw: CommandResult::Ran {
+            code: Some(0),
+            stdout: "Status: active\nDefault: deny (incoming), allow (outgoing)\n\nTo  Action  From\n--  ------  ----\n22/tcp  ALLOW IN  Anywhere\n".into(),
+            stderr: String::new(),
+        },
+        firewalld_state: CommandResult::NotInstalled,
+        firewalld_ports: CommandResult::NotInstalled,
+    });
+    f.linux = Some(LinuxEnv {
+        proc_version: Some("Linux version 5.15.90.1-microsoft-standard-WSL2".into()),
+        os_release: Some("ID=ubuntu\nID_LIKE=debian\n".into()),
+        ldconfig: Some("\tlibz.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libz.so.1\n".into()),
+        webkit_files_found: false,
+        has_display: true,
+        gui_build: true,
+    });
+    Report::new(f.build.clone(), evaluate(&f))
+}
+
+#[test]
+fn the_linux_report_has_the_extra_checks_and_a_stable_shape() {
+    let report = linux_sample();
+    let value: serde_json::Value = serde_json::from_str(&report.render_json()).unwrap();
+    let ids: Vec<&str> = value["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "interfaces",
+            "ports",
+            "local_reachability",
+            "firewall",
+            "peer_reachability",
+            "disk_read",
+            "tls_identity",
+            "config",
+            "webkitgtk",
+            "wsl",
+            "versions"
+        ]
+    );
+    // Additive change: the schema number stays 1.
+    assert_eq!(value["schema"], 1);
+
+    let json = format!("{}\n", report.render_json());
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/doctor-report-linux.json");
+    if std::env::var_os("UPDATE_SNAPSHOT").is_some() {
+        std::fs::write(&path, &json).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        json, committed,
+        "Linux doctor JSON changed; rerun with UPDATE_SNAPSHOT=1 if intended"
+    );
+
+    let text = report.render_text();
+    assert!(
+        text.contains("⚠️  Linux firewall (ufw / firewalld):"),
+        "{text}"
+    );
+    assert!(text.contains("sudo ufw allow 47800/tcp"), "{text}");
+    assert!(
+        text.contains("sudo apt install libwebkit2gtk-4.1-0"),
+        "{text}"
+    );
+    assert!(text.contains("Windows Subsystem for Linux"), "{text}");
+    assert!(!text.contains("macOS application firewall"), "{text}");
+}

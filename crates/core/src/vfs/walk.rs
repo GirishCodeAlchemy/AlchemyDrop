@@ -6,7 +6,7 @@
 //! and sorted by name (bytewise), so the output order is stable and symlinks,
 //! hidden and special files can never appear.
 
-use super::{is_shareable, resolve, EntryKind, Target, VfsError};
+use super::{is_shareable, names, resolve, EntryKind, Target, VfsError};
 use crate::{platform::FileId, share::Share};
 use std::{
     fs::Metadata,
@@ -32,6 +32,7 @@ pub struct WalkItem {
 }
 
 struct Node {
+    /// Sort key: the vpath component (alias for top-level items).
     name: String,
     path: PathBuf,
     item: WalkItem,
@@ -125,13 +126,12 @@ impl Walker {
             if !is_shareable(&meta, &file_name) {
                 continue;
             }
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
+            // Non-UTF-8 names are walked too: the vpath carries the escaped form.
+            let name = names::encode(&file_name);
             out.push(Node {
-                name: name.to_string(),
-                path: entry.path(),
                 item: item_for(format!("{}/{name}", dir.item.vpath), &meta),
+                name,
+                path: entry.path(),
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));

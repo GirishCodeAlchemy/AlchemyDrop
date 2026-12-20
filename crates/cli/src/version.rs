@@ -1,6 +1,6 @@
 //! Build identity, stamped by `build.rs`.
 
-/// Package version, e.g. `1.0.0`.
+/// Package version, e.g. `1.1.0`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Short git hash of the build, or `unknown` without git.
 pub const GIT_HASH: &str = env!("ALCHEMYDROP_GIT_HASH");
@@ -10,7 +10,7 @@ pub const BUILD_DATE: &str = env!("ALCHEMYDROP_BUILD_DATE");
 pub const FEATURES: &str = env!("ALCHEMYDROP_FEATURES");
 
 /// What `--version` prints after the program name:
-/// `1.0.0 (abc123def, 2026-12-19, features: gui,tls)`.
+/// `1.1.0 (abc123def, 2026-12-19, features: gui,tls)`.
 pub const LONG: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (",

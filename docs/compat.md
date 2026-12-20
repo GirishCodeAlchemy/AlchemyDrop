@@ -10,12 +10,22 @@ The server side of every column below (cookie flags, Range/206/416, If-Range, HE
 | Safari (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | Cookie `SameSite=Strict` + plain HTTP on a private IP: confirm the session cookie is kept |
 | Firefox (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | Edge (macOS) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
+| Chrome (Linux) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | v1.1: manual |
+| Firefox (Linux) | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | v1.1: manual |
 | iOS Safari | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | Large downloads need the Files-app download manager; no resume expected |
 | Android Chrome | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | |
 | Automated: Playwright Chromium (desktop) | ✅ | ✅ | ✅ | ✅ | ⬜ | ✅ (audio WAV seek) | `web/e2e/*.spec.ts` via `npm --prefix web run test:e2e` |
 | Automated: Playwright WebKit (desktop) | ✅ | ✅ | ✅ | ✅ | ⬜ | ✅ | same suite; stands in for Safari engine, not for Safari itself |
 | Automated: Playwright iPhone 14 emulation (WebKit) | ✅ | ✅ | ✅ | ⬜ | ⬜ | ⬜ | `mobile.spec.ts`: no horizontal scroll, 44 px targets, drawer, card layout. **Emulation only — a real iOS Safari run is still pending** |
 | Server protocol behaviour | 🤖 | 🤖 | 🤖 | 🤖 | 🤖 (Range/If-Range) | 🤖 (Range) | |
+
+## Linux sender (v1.1)
+
+The receiver pages are the same whatever the sender runs on, so the browser rows above apply to a Linux sender. New in
+v1.1 is the sender side. The server tests do not depend on the sender OS, but the Linux-specific behaviour (non-UTF-8
+and case-sensitive names, `O_NOFOLLOW`, firewall detection, flavour selection) has only been compiled and fixture-tested
+on a Mac. The checks are listed in [`docs/manual-tests/linux.md`](manual-tests/linux.md), including the cross transfers
+(Linux sender to a Mac browser, Mac sender to `alchemydrop get` on Linux). None has been run yet.
 
 ## Status for v1.0
 

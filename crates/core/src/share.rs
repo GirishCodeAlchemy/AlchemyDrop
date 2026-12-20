@@ -404,11 +404,14 @@ fn make_root(path: &Path) -> Result<(String, ShareRoot), ShareError> {
         path: shown.clone(),
         reason: e.to_string(),
     })?;
-    let name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| ShareError::NoName(shown.clone()))?
-        .to_string();
+    // The alias is display text and never decoded, so a name that is not valid
+    // UTF-8 simply gets its lossy form (the root itself is found through
+    // `canonical`, not through the alias).
+    let name = vfs::names::display(
+        canonical
+            .file_name()
+            .ok_or_else(|| ShareError::NoName(shown.clone()))?,
+    );
     let meta = std::fs::symlink_metadata(&canonical).map_err(|e| ShareError::Unreadable {
         path: shown.clone(),
         reason: e.to_string(),
@@ -420,7 +423,7 @@ fn make_root(path: &Path) -> Result<(String, ShareRoot), ShareError> {
     if !(ft.is_file() || ft.is_dir()) {
         return Err(ShareError::Special(shown));
     }
-    if !vfs::is_shareable(&meta, std::ffi::OsStr::new(&name)) {
+    if !vfs::is_shareable(&meta, canonical.file_name().unwrap_or_default()) {
         return Err(ShareError::Hidden(shown));
     }
     let kind = if ft.is_dir() {

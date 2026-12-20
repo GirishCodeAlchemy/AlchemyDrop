@@ -500,12 +500,9 @@ async fn serve_file(
     .await?;
     debug_assert_eq!(resolved.kind, EntryKind::File);
 
-    let name = resolved
-        .vpath
-        .rsplit('/')
-        .next()
-        .unwrap_or("download")
-        .to_string();
+    // Display name (lossy for non-UTF-8 file names, ADR 0006): used for the
+    // download file name and the preview type, never for opening the file.
+    let name = vfs::names::display_last(&resolved.vpath).into_owned();
     let preview = match mode {
         Mode::Preview => Some(transfer::preview_type(&name).ok_or(ApiError::PreviewUnsupported)?),
         Mode::Download { .. } => None,

@@ -1,5 +1,6 @@
 //! The doctor's rules: facts in, checks out. Pure functions, no I/O.
 
+use super::linux;
 use super::model::{
     Check, ConfigFacts, DiskFacts, Facts, FirewallFacts, PeerFacts, PortFact, PortState, Status,
     TlsFacts,
@@ -24,7 +25,7 @@ pub const ADMIN_PORT: u16 = 47801;
 pub fn evaluate(f: &Facts) -> Vec<Check> {
     let selection = select(f);
     let lan_ip = selection.as_ref().ok().map(|s| s.chosen.ip);
-    vec![
+    let mut checks = vec![
         interfaces(f, &selection),
         ports(f, lan_ip),
         local_reachability(f, lan_ip),
@@ -33,8 +34,13 @@ pub fn evaluate(f: &Facts) -> Vec<Check> {
         disk(&f.disk),
         tls(f, lan_ip),
         config(&f.config),
-        versions(f),
-    ]
+    ];
+    if let Some(env) = &f.linux {
+        checks.push(linux::webkit_check(env));
+        checks.extend(linux::wsl_check(env));
+    }
+    checks.push(versions(f));
+    checks
 }
 
 /// The interface the share would use.
@@ -237,6 +243,7 @@ fn firewall(f: &FirewallFacts) -> Check {
     const ID: &str = "firewall";
     const TITLE: &str = "macOS application firewall";
     match f {
+        FirewallFacts::Linux(fw) => linux::firewall_check(fw, LAN_PORT),
         FirewallFacts::NotApplicable(os) => Check::new(
             ID,
             TITLE,
@@ -632,6 +639,7 @@ pub(crate) mod tests {
                 ],
             },
             build: build(),
+            linux: None,
             now_unix: 1_800_000_000,
         }
     }

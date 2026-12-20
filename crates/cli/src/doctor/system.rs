@@ -3,6 +3,7 @@
 
 use super::{
     checks::{ADMIN_PORT, LAN_PORT},
+    linux::{self, LinuxEnv},
     model::{Build, ConfigFacts, FirewallFacts, PortFact, PortState, TlsFacts},
 };
 use crate::version;
@@ -47,8 +48,17 @@ pub fn local_reachability(ip: IpAddr) -> Result<(), String> {
 /// Path of the macOS application-firewall query tool.
 pub const SOCKETFILTERFW: &str = "/usr/libexec/ApplicationFirewall/socketfilterfw";
 
-/// Asks the macOS application firewall (read-only queries).
+/// Linux-only facts: WebKitGTK, WSL, the distribution (read-only).
+pub fn linux() -> Option<LinuxEnv> {
+    cfg!(target_os = "linux").then(linux::read_env)
+}
+
+/// Asks the firewall: the macOS application firewall (`socketfilterfw`) or,
+/// on Linux, `ufw` and `firewalld`. Read-only queries only.
 pub fn firewall() -> FirewallFacts {
+    if cfg!(target_os = "linux") {
+        return FirewallFacts::Linux(linux::query_firewall());
+    }
     if !cfg!(target_os = "macos") {
         return FirewallFacts::NotApplicable(std::env::consts::OS.to_string());
     }
@@ -138,18 +148,10 @@ pub fn os_version() -> String {
     }
     #[cfg(target_os = "linux")]
     {
-        use std::io::BufRead;
-        if let Ok(file) = std::fs::File::open("/etc/os-release") {
-            let name = std::io::BufReader::new(file)
-                .lines()
-                .map_while(Result::ok)
-                .find_map(|l| {
-                    l.strip_prefix("PRETTY_NAME=")
-                        .map(|v| v.trim_matches('"').to_string())
-                });
-            if let Some(name) = name {
-                return name;
-            }
+        if let Some(name) = linux::read_small("/etc/os-release")
+            .and_then(|text| alchemydrop_core::platform::linux::OsRelease::parse(&text).pretty_name)
+        {
+            return name;
         }
     }
     std::env::consts::OS.to_string()

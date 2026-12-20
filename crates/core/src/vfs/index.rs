@@ -11,11 +11,12 @@
 //! indexed. Above the entry cap the index is [`IndexState::Partial`] and search
 //! falls back to a bounded live walk ([`live_search`]).
 
-use super::{is_shareable, kind_of, mtime_ms, Entry, EntryKind, Target};
+use super::{is_shareable, kind_of, mtime_ms, names, Entry, EntryKind, Target};
 use crate::share::{Share, ShareRoot};
 use std::{
+    borrow::Cow,
     collections::VecDeque,
-    ffi::OsStr,
+    ffi::OsString,
     fs,
     path::PathBuf,
     sync::{
@@ -135,6 +136,16 @@ impl Tree {
         }
         parts.reverse();
         parts.join("/")
+    }
+
+    /// Name shown to people and matched by search: top-level aliases are plain
+    /// text, deeper names are vpath components that may carry escapes.
+    fn display_name(node: &Node) -> Cow<'_, str> {
+        if node.parent == 0 {
+            Cow::Borrowed(&node.name)
+        } else {
+            names::display_component(&node.name)
+        }
     }
 
     fn is_within(&self, mut idx: u32, scope: u32) -> bool {
@@ -308,7 +319,7 @@ impl SearchIndex {
         let mut found: Vec<(u8, usize, u32)> = Vec::new();
         let mut overflow = false;
         for (i, node) in tree.nodes.iter().enumerate().skip(1) {
-            let Some(rank) = rank_name(&node.name, &needle) else {
+            let Some(rank) = rank_name(&Tree::display_name(node), &needle) else {
                 continue;
             };
             let Ok(idx) = u32::try_from(i) else { break };
@@ -345,13 +356,14 @@ fn depth_len(tree: &Tree, mut idx: u32) -> usize {
 fn hit_from(tree: &Tree, idx: u32) -> Hit {
     let n = &tree.nodes[idx as usize];
     let is_file = n.kind == EntryKind::File;
+    let shown = Tree::display_name(n);
     Entry {
-        name: n.name.to_string(),
+        name: shown.to_string(),
         vpath: tree.vpath(idx),
         kind: n.kind,
         size: Some(n.size),
         modified_ms: Some(n.mtime_ms),
-        mime: is_file.then(|| mime_of(&n.name)),
+        mime: is_file.then(|| mime_of(&shown)),
         child_count: (!is_file).then_some(n.files),
     }
 }
@@ -447,16 +459,15 @@ fn build(roots: &[ShareRoot], cap: usize, cancel: &CancellationToken) -> (Tree, 
         let Ok(read) = fs::read_dir(&path) else {
             continue;
         };
-        let mut kids: Vec<(String, fs::Metadata)> = Vec::new();
+        // (vpath component, real name, metadata)
+        let mut kids: Vec<(String, OsString, fs::Metadata)> = Vec::new();
         for entry in read.flatten() {
             let file_name = entry.file_name();
             let Ok(meta) = entry.metadata() else { continue };
             if !is_shareable(&meta, &file_name) {
                 continue;
             }
-            if let Some(name) = file_name.to_str() {
-                kids.push((name.to_string(), meta));
-            }
+            kids.push((names::encode(&file_name), file_name, meta));
         }
         kids.sort_by(|a, b| a.0.cmp(&b.0));
         let room = cap.saturating_sub(nodes.len());
@@ -466,11 +477,11 @@ fn build(roots: &[ShareRoot], cap: usize, cancel: &CancellationToken) -> (Tree, 
         }
         let first = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
         let count = u32::try_from(kids.len()).unwrap_or(0);
-        for (name, meta) in kids {
+        for (name, real, meta) in kids {
             let kind = kind_of(&meta);
             let idx = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
             if kind == EntryKind::Dir {
-                queue.push_back((idx, path.join(&name)));
+                queue.push_back((idx, path.join(&real)));
             }
             nodes.push(Node {
                 parent: dir_idx,
@@ -561,16 +572,14 @@ pub fn live_search(
         for entry in read.flatten() {
             let file_name = entry.file_name();
             let Ok(meta) = entry.metadata() else { continue };
-            if !is_shareable(&meta, OsStr::new(&file_name)) {
+            if !is_shareable(&meta, &file_name) {
                 continue;
             }
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            let child_vpath = format!("{vpath}/{name}");
-            if rank_name(name, &needle).is_some() {
+            let name = names::display(&file_name);
+            let child_vpath = format!("{vpath}/{}", names::encode(&file_name));
+            if rank_name(&name, &needle).is_some() {
                 out.results
-                    .push(super::entry_for(name, child_vpath.clone(), &meta));
+                    .push(super::entry_for(&name, child_vpath.clone(), &meta));
             }
             if kind_of(&meta) == EntryKind::Dir {
                 queue.push_back((child_vpath, entry.path()));

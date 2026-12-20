@@ -5,10 +5,16 @@
 //! sleep (the display may still sleep); when it drops back to zero the hold is
 //! released after a grace period ([`RELEASE_GRACE`]), so a queue of short
 //! downloads does not flap the assertion. Failing to acquire is a warning,
-//! never an error.
+//! never an error, and it is logged **once per process**: on Linux the backend
+//! is a systemd-logind inhibitor over the system D-Bus, which is absent in
+//! containers and on machines without systemd, and repeating the same warning
+//! for every download would only be noise.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::time::Instant;
@@ -69,6 +75,8 @@ struct State {
 struct Inner {
     backend: Box<dyn PowerBackend>,
     grace: Duration,
+    /// Set after the first "could not keep awake" warning.
+    warned: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -100,6 +108,7 @@ impl PowerGuard {
             inner: Arc::new(Inner {
                 backend,
                 grace,
+                warned: AtomicBool::new(false),
                 state: Mutex::new(State {
                     hold: Hold::Idle,
                     active: 0,
@@ -138,7 +147,7 @@ impl PowerGuard {
                         state.hold = Hold::Held(hold);
                     }
                     Err(reason) => {
-                        tracing::warn!(%reason, "could not keep the computer awake");
+                        self.warn_once(&reason);
                         state.hold = Hold::Failed;
                     }
                 }
@@ -164,6 +173,21 @@ impl PowerGuard {
         }
     }
 
+    /// Logs the first failure as a warning and later ones at debug level.
+    /// Returns true when it was the first.
+    fn warn_once(&self, reason: &str) -> bool {
+        let first = !self.inner.warned.swap(true, Ordering::Relaxed);
+        if first {
+            tracing::warn!(
+                %reason,
+                "could not keep the computer awake; it may sleep during long transfers (this is only logged once)"
+            );
+        } else {
+            tracing::debug!(%reason, "could not keep the computer awake");
+        }
+        first
+    }
+
     fn release_if_idle(&self, generation: u64) {
         let mut state = self.lock();
         if state.generation == generation && state.active == 0 {
@@ -179,7 +203,7 @@ impl PowerGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     /// Counts acquisitions and live holds.
     #[derive(Default)]
@@ -266,6 +290,22 @@ mod tests {
         g.update(0);
         g.update(1); // a later burst of activity tries again (and fails again)
         assert!(!g.is_held());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_failure_is_reported_only_the_first_time() {
+        let (g, _, _) = guard(Fake {
+            fail: true,
+            ..Fake::default()
+        });
+        assert!(g.warn_once("no D-Bus"), "first failure is announced");
+        assert!(!g.warn_once("no D-Bus"), "later failures stay quiet");
+        // and the real flow keeps working after the failure
+        g.update(1);
+        g.update(0);
+        g.update(1);
+        assert!(!g.is_held());
+        assert!(!g.warn_once("again"));
     }
 
     #[tokio::test(start_paused = true)]

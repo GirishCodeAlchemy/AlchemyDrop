@@ -4,6 +4,7 @@
 //! Gathering facts touches the system; turning them into checks is pure
 //! (`checks::evaluate`), so every rule is unit-tested with injected facts.
 
+use super::linux::{LinuxEnv, LinuxFirewall};
 use alchemydrop_core::net::RawAddr;
 use serde::Serialize;
 use std::{net::IpAddr, path::PathBuf};
@@ -203,11 +204,13 @@ pub struct PortFact {
     pub state: PortState,
 }
 
-/// Output of the macOS application-firewall query.
+/// Output of the firewall queries (macOS application firewall; ufw/firewalld on Linux).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirewallFacts {
-    /// Not macOS.
+    /// Neither macOS nor Linux.
     NotApplicable(String),
+    /// Linux: what `ufw` and `firewalld` answered.
+    Linux(LinuxFirewall),
     /// The tool could not be run.
     Unavailable(String),
     /// Raw stdout of `--getglobalstate` and `--getstealthmode`.
@@ -341,6 +344,8 @@ pub struct Facts {
     pub config: ConfigFacts,
     /// The binary.
     pub build: Build,
+    /// Linux-only facts (`None` on other systems).
+    pub linux: Option<LinuxEnv>,
     /// Current time, seconds since the epoch.
     pub now_unix: i64,
 }

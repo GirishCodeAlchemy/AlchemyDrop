@@ -574,6 +574,44 @@ fn ui_without_a_window_falls_back_to_the_dashboard_and_stays_healthy() {
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
+/// Linux: no `xdg-open` (empty PATH) or no graphical session must never crash or
+/// hang `--browser`; the dashboard address is printed instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn browser_mode_without_a_launcher_prints_the_dashboard_address() {
+    for (label, envs) in [
+        (
+            "display set but no xdg-open on PATH",
+            [("PATH", ""), ("DISPLAY", ":99"), ("BROWSER", "")],
+        ),
+        (
+            "no graphical session",
+            [("PATH", ""), ("DISPLAY", ""), ("WAYLAND_DISPLAY", "")],
+        ),
+    ] {
+        let mut p = spawn_capturing(
+            &[
+                "share",
+                ".",
+                "--browser",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--admin-port",
+                "0",
+            ],
+            &envs,
+        );
+        let line = Spawned::wait_for(&p.stdout, "Open this address", Duration::from_secs(20));
+        let admin = dashboard_authority(&line);
+        assert!(admin.starts_with("127.0.0.1:"), "{label}: {line}");
+        assert_eq!(http_get(&admin, "/admin").0, 200, "{label}");
+        let (code, _) = p.interrupt();
+        assert_eq!(code, Some(0), "{label}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn ui_command_without_paths_also_falls_back() {
@@ -616,8 +654,8 @@ fn version_names_the_build() {
         .stdout
         .clone();
     let text = String::from_utf8(out).unwrap();
-    // alchemydrop 1.0.0 (<git short hash>, <build date>, features: gui,tls)
-    let re_ok = text.starts_with("alchemydrop 1.0.0 (")
+    // alchemydrop <version> (<git short hash>, <build date>, features: gui,tls)
+    let re_ok = text.starts_with(&format!("alchemydrop {} (", env!("CARGO_PKG_VERSION")))
         && text.contains(", features: ")
         && text.trim_end().ends_with(')');
     assert!(re_ok, "{text}");
@@ -646,13 +684,25 @@ fn doctor_json_is_valid_and_the_exit_code_matches_it() {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["schema"], 1);
     let checks = report["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 9);
+    // Nine checks everywhere; Linux adds `webkitgtk` (and `wsl` when running under WSL).
+    let has = |id: &str| checks.iter().any(|c| c["id"] == id);
+    let linux_extra = if cfg!(target_os = "linux") {
+        assert!(has("webkitgtk"));
+        1 + usize::from(has("wsl"))
+    } else {
+        assert!(!has("webkitgtk") && !has("wsl"));
+        0
+    };
+    assert_eq!(checks.len(), 9 + linux_extra);
     let any_fail = checks.iter().any(|c| c["status"] == "fail");
     assert_eq!(report["ok"], !any_fail);
     assert_eq!(out.status.code(), Some(i32::from(any_fail)));
     // version check agrees with --version
     let versions = checks.iter().find(|c| c["id"] == "versions").unwrap();
-    assert!(versions["summary"].as_str().unwrap().contains("1.0.0"));
+    assert!(versions["summary"]
+        .as_str()
+        .unwrap()
+        .contains(env!("CARGO_PKG_VERSION")));
     // nothing but JSON on stdout
     assert!(out.stderr.is_empty() || !String::from_utf8_lossy(&out.stderr).contains("error:"));
 }

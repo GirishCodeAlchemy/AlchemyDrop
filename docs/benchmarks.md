@@ -39,3 +39,16 @@ Measured with `cargo xtask bench --tls --tls-gib 4 --no-build`: the release bina
 TLS handshake plus one `/healthz` request on a fresh connection (rustls client, loopback, release build, `crates/server/tests/tls.rs::second_connection_resumes_the_session`, five runs): full handshake 1.4 to 7.4 ms (median 1.7 ms), resumed 1.1 to 6.4 ms (median 1.4 ms). The first connection is always a full handshake, the second reuses the ticket (asserted by the test). On loopback the handshake is dominated by process noise, so the full-versus-resumed gap is small and not a reliable figure.
 
 Not measured (needs a second machine or a long run): `get` of a 5 GB mixed folder over a real LAN, HTTP versus HTTPS on Wi-Fi, and `get` against a browser download of the same folder. The only large transfer exercised by the test suite is a 3 GiB sparse file (the whole `crates/client/tests/get.rs` file runs in about 9 s in a debug build).
+
+## Linux (M8)
+
+**Not measured.** M8 was written on a Mac with no Linux machine, no `iperf3` peer and no second device, so there are no
+Linux numbers for wired or Wi-Fi links and the "at least 90 % of `iperf3`" target is unverified on Linux. Nothing in the
+transfer path changed for Linux except the existing `posix_fadvise(SEQUENTIAL)` read hint (now covered by a test that
+shows the kernel call is made and reports its result).
+
+To fill this in on a Linux pair (wired and Wi-Fi), use the same procedure as macOS: `iperf3 -s` on the receiver,
+`iperf3 -c <ip> -t 30` on the sender, then `cargo xtask bench --remote <url>` (or `bench` for loopback) with the release
+binary of the GUI flavour and of the musl flavour, and append rows here (date, commit, kernel, link, iperf3 MB/s,
+alchemydrop MB/s, ratio, sender peak RSS). Also compare the musl build with the glibc one: musl's allocator is slower
+for many small allocations, so the many-small-files scenario is the one to watch.

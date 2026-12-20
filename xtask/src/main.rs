@@ -4,7 +4,8 @@
 //! * `ci` — the full local gate (must pass before a phase is done)
 //! * `gen-types [--check]` — export TypeScript types from the Rust DTOs
 //! * `bench` — loopback / LAN throughput and memory harness
-//! * `dist [--target <triple>]` — release build of the single `alchemydrop` binary into `target/dist/`
+//! * `dist [--target <triple>] [--headless]` — release build of the single `alchemydrop` binary into `target/dist/`
+//! * `verify-static <binary>` — fails unless a Linux binary is fully static (`file` + `ldd`)
 
 #![forbid(unsafe_code)]
 // Build tooling: the served-file read ban (AGENTS.md §2.1) applies to core/server/client only.
@@ -46,6 +47,14 @@ enum Cmd {
         /// The binary lands in `target/dist/alchemydrop-<triple>`.
         #[arg(long)]
         target: Option<String>,
+        /// Headless flavour: `--no-default-features --features tls` (no GUI / WebKit).
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Check that a Linux binary is statically linked (`file` and `ldd` must agree).
+    VerifyStatic {
+        /// The binary to inspect.
+        binary: PathBuf,
     },
     /// Throughput, CPU and memory benchmarks (loopback, LAN, memory test).
     Bench(bench::BenchArgs),
@@ -56,7 +65,8 @@ fn main() -> Result<()> {
         Cmd::Web => web(),
         Cmd::Ci => ci(),
         Cmd::GenTypes { check } => gen_types(check),
-        Cmd::Dist { target } => dist(target.as_deref()),
+        Cmd::Dist { target, headless } => dist(target.as_deref(), headless),
+        Cmd::VerifyStatic { binary } => verify_static(&binary),
         Cmd::Bench(args) => bench::run(&args),
     }
 }
@@ -181,20 +191,56 @@ fn check_headless_has_no_gui() -> Result<()> {
             "--no-default-features",
             "--features",
             "tls",
+            // The Linux-only GTK / WebKitGTK crates are target-specific
+            // dependencies; without this flag a macOS host would not see them.
+            "--target",
+            "all",
             "--prefix",
             "none",
         ])
         .current_dir(root())
         .output()
         .context("running cargo tree")?;
-    let tree = String::from_utf8_lossy(&out.stdout);
-    for banned in ["tauri", "wry", "webkit2gtk", "tao "] {
-        if let Some(line) = tree.lines().find(|l| l.starts_with(banned)) {
-            bail!("headless build depends on a GUI crate: {line}");
-        }
+    if !out.status.success() {
+        bail!(
+            "cargo tree failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
-    println!("headless dependency tree is GUI-free");
+    let tree = String::from_utf8_lossy(&out.stdout);
+    if let Some(line) = gui_crate_in_tree(&tree) {
+        bail!("headless build depends on a GUI crate: {line}");
+    }
+    println!("headless dependency tree is GUI-free (all targets, including Linux)");
     Ok(())
+}
+
+/// Crates that must never appear in the headless dependency tree: Tauri and
+/// its windowing layer, WebKitGTK and the GTK / GDK stack it needs on Linux.
+const GUI_CRATE_PREFIXES: [&str; 14] = [
+    "tauri",
+    "wry",
+    "tao ",
+    "webkit2gtk",
+    "javascriptcore",
+    "soup",
+    "gtk",
+    "gtk3",
+    "gdk",
+    "gdk-pixbuf",
+    "glib ",
+    "gio",
+    "pango",
+    "cairo",
+];
+
+/// First line of `cargo tree --prefix none` output that names a GUI crate.
+fn gui_crate_in_tree(tree: &str) -> Option<&str> {
+    tree.lines().find(|line| {
+        GUI_CRATE_PREFIXES
+            .iter()
+            .any(|banned| line.starts_with(banned))
+    })
 }
 
 /// Runs `cargo tree` for the GUI crate and returns stdout.
@@ -340,9 +386,14 @@ fn gen_types(check: bool) -> Result<()> {
     Ok(())
 }
 
-fn dist(target: Option<&str>) -> Result<()> {
+fn dist(target: Option<&str>, headless: bool) -> Result<()> {
     let out_dir = root().join("target/dist");
     fs::create_dir_all(&out_dir)?;
+    let flavour: &[&str] = if headless {
+        &["--no-default-features", "--features", "tls"]
+    } else {
+        &[]
+    };
     let (built, dest) = if let Some(triple) = target {
         if triple.is_empty()
             || !triple
@@ -351,14 +402,16 @@ fn dist(target: Option<&str>) -> Result<()> {
         {
             bail!("invalid target triple `{triple}`");
         }
-        cargo(&[
+        let mut args = vec![
             "build",
             "--release",
             "-p",
             "alchemydrop-cli",
             "--target",
             triple,
-        ])?;
+        ];
+        args.extend_from_slice(flavour);
+        cargo(&args)?;
         let exe = if triple.contains("windows") {
             "alchemydrop.exe"
         } else {
@@ -369,7 +422,9 @@ fn dist(target: Option<&str>) -> Result<()> {
             out_dir.join(format!("alchemydrop-{triple}")),
         )
     } else {
-        cargo(&["build", "--release", "-p", "alchemydrop-cli"])?;
+        let mut args = vec!["build", "--release", "-p", "alchemydrop-cli"];
+        args.extend_from_slice(flavour);
+        cargo(&args)?;
         (
             root().join("target/release/alchemydrop"),
             out_dir.join("alchemydrop"),
@@ -383,4 +438,101 @@ fn dist(target: Option<&str>) -> Result<()> {
         size as f64 / 1_048_576.0
     );
     Ok(())
+}
+
+/// True when `file` output describes a statically linked ELF executable
+/// (`statically linked` or `static-pie linked`) and not a dynamic one.
+fn file_says_static(output: &str) -> bool {
+    output.contains("ELF")
+        && (output.contains("statically linked") || output.contains("static-pie linked"))
+        && !output.contains("dynamically linked")
+}
+
+/// True when `ldd` output says the binary has no shared-library dependencies.
+/// glibc's `ldd` prints `not a dynamic executable` for a static binary and
+/// `statically linked` for a static-pie one.
+fn ldd_says_static(output: &str) -> bool {
+    output.contains("not a dynamic executable") || output.contains("statically linked")
+}
+
+/// Runs `file` and `ldd` on `binary`; both must report a static executable.
+fn verify_static(binary: &Path) -> Result<()> {
+    let bin = binary.to_str().context("non-UTF-8 binary path")?;
+    let capture = |program: &str| -> Result<String> {
+        let out = Command::new(program)
+            .arg(bin)
+            .output()
+            .with_context(|| format!("failed to start `{program}`"))?;
+        // `ldd` exits non-zero for static executables, so only the text counts.
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    };
+    let file = capture("file")?;
+    println!("$ file {bin}\n{}", file.trim());
+    let ldd = capture("ldd")?;
+    println!("$ ldd {bin}\n{}", ldd.trim());
+    if !file_says_static(&file) {
+        bail!("`file` does not report a statically linked ELF executable");
+    }
+    if !ldd_says_static(&ldd) {
+        bail!("`ldd` reports shared-library dependencies");
+    }
+    println!("{bin} is fully static");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE_STATIC_PIE: &str = "alchemydrop: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, stripped";
+    const FILE_STATIC: &str = "alchemydrop: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, stripped";
+    const FILE_DYNAMIC: &str = "alchemydrop: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 3.2.0, stripped";
+
+    #[test]
+    fn file_output_is_classified() {
+        assert!(file_says_static(FILE_STATIC_PIE));
+        assert!(file_says_static(FILE_STATIC));
+        assert!(!file_says_static(FILE_DYNAMIC));
+        assert!(!file_says_static(
+            "alchemydrop: Mach-O 64-bit executable arm64"
+        ));
+        assert!(!file_says_static(
+            "alchemydrop: cannot open (No such file or directory)"
+        ));
+    }
+
+    #[test]
+    fn ldd_output_is_classified() {
+        assert!(ldd_says_static("\tnot a dynamic executable\n"));
+        assert!(ldd_says_static("\tstatically linked\n"));
+        assert!(!ldd_says_static(
+            "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibwebkit2gtk-4.1.so.0 => /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 (0x00007f)\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6\n"
+        ));
+        assert!(!ldd_says_static(""));
+    }
+
+    #[test]
+    fn the_gui_crate_scan_finds_linux_gui_dependencies() {
+        let clean = "alchemydrop-cli v1.1.0\nclap v4.5.0\nzbus v5.19.0\ntokio v1.54.2\n";
+        assert_eq!(gui_crate_in_tree(clean), None);
+        for dirty in [
+            "tauri v2.13.0",
+            "wry v0.55.0",
+            "webkit2gtk v2.0.1",
+            "gtk v0.18.2",
+            "gdk v0.18.2",
+            "javascriptcore-rs v1.1.2",
+            "soup3 v0.5.0",
+            "tao v0.35.0 (*)",
+        ] {
+            let tree = format!("clap v4.5.0\n{dirty}\n");
+            assert_eq!(gui_crate_in_tree(&tree), Some(dirty), "{dirty}");
+        }
+        // names that merely contain a banned word elsewhere are fine
+        assert_eq!(gui_crate_in_tree("hyper-tauri-free v1.0.0\n"), None);
+    }
 }

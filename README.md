@@ -4,11 +4,11 @@ Share files over the LAN. One laptop runs `alchemydrop share <folder>`; anyone o
 printed link in a browser (or runs `alchemydrop get`), browses, selects and downloads. Nothing is installed on the
 receiving computer and nothing leaves the local network: no cloud, no account, no telemetry, no update checks.
 
-> Internal tool, version 1.0.0 (macOS). See [`CHANGELOG.md`](CHANGELOG.md) for what is in it,
+> Internal tool, version 1.1.0 (macOS and Linux). See [`CHANGELOG.md`](CHANGELOG.md) for what is in it,
 > [`docs/PROGRESS.md`](docs/PROGRESS.md) for what has and has not been verified yet, and
 > [`plan.md`](plan.md) / [`docs/architecture.md`](docs/architecture.md) for the design.
 
-## Install (macOS)
+## Install (macOS and Linux)
 
 ```sh
 ALCHEMYDROP_RELEASE_BASE=https://<your-github-host>/<org>/alchemydrop/releases \
@@ -17,11 +17,30 @@ alchemydrop --version
 alchemydrop doctor
 ```
 
-`scripts/install.sh` downloads the universal tarball and `SHA256SUMS` for the release, **verifies the checksum**,
-installs to `~/.local/bin` (change with `PREFIX=...`), and removes the quarantine flag. It needs no `sudo`. For a
-private repository export `GITHUB_TOKEN` first. `--version 1.0.0` picks a release, `--uninstall` removes the binary.
-The binary is ad-hoc signed only (not notarized): if you download the tarball in a browser instead,
-run `xattr -d com.apple.quarantine alchemydrop` once. Details and manual install: [user guide, share](docs/user-guide/share.md).
+`scripts/install.sh` detects the operating system and CPU, downloads the matching tarball and `SHA256SUMS` for the
+release, **verifies the checksum**, installs to `~/.local/bin` (change with `PREFIX=...`) and, on macOS, removes the
+quarantine flag. It needs no `sudo`. For a private repository export `GITHUB_TOKEN` first. `--version 1.1.0` picks a
+release, `--uninstall` removes the binary. The macOS binary is ad-hoc signed only (not notarized): if you download the
+tarball in a browser instead, run `xattr -d com.apple.quarantine alchemydrop` once.
+Details and manual install: [user guide, share](docs/user-guide/share.md).
+
+### Linux: two flavours
+
+| Flavour | File | Needs | Use it for |
+|---|---|---|---|
+| **GUI** | `alchemydrop-<ver>-linux-{x86_64,aarch64}.tar.gz` | glibc 2.35+ (Ubuntu 22.04+, Debian 12, Fedora 39+) and **WebKitGTK 4.1 + GTK 3 installed, even to share from the terminal** | desktops: `--ui` opens a native window |
+| **Headless** | `alchemydrop-headless-<ver>-linux-{x86_64,aarch64}-musl.tar.gz` | nothing (fully static) | servers, containers, Alpine, a Raspberry Pi without a desktop; `--ui` falls back to the terminal and `--browser` |
+
+The installer chooses and says why: GUI only when glibc is 2.35+, `libwebkit2gtk-4.1` is in `ldconfig -p` and a
+graphical session exists (`DISPLAY` or `WAYLAND_DISPLAY`); otherwise headless. Force one with `--gui` or `--headless`.
+If the GUI build will not start because of a missing library, install it
+(`sudo apt install libwebkit2gtk-4.1-0` on Debian/Ubuntu, `sudo dnf install webkit2gtk4.1` on Fedora) or switch to the
+headless build. `alchemydrop doctor` tells you which applies.
+
+On Linux `doctor` also reads your firewall (`ufw`, `firewalld`) without `sudo` and **prints, never runs,** the command
+that would open port 47800/tcp, and warns when it sees WSL (its NAT network hides the machine from your LAN).
+Keep-awake during transfers uses systemd-logind (a message is logged once if it is unavailable). `--browser` prints the
+dashboard address instead of opening a browser when there is no graphical session or no `xdg-open`.
 
 ## 30-second quickstart
 
@@ -76,7 +95,12 @@ The full self-review is in [docs/security-review-v1.0.md](docs/security-review-v
 * HTTP is unencrypted by default (see above); `--tls` uses a self-signed certificate, so browsers warn.
 * Browsers cannot resume a ZIP download. Use `alchemydrop get` for very large folders.
 * Plain-HTTP shares are not usable from some locked-down browsers that force HTTPS.
-* macOS is the supported platform for v1.0. Linux (v1.1) and Windows (v1.2) are planned.
+* macOS (v1.0) and Linux (v1.1) are supported; Windows (v1.2) is planned. The Linux build has so far only been compiled
+  and fixture-tested on a Mac: the open items are in [`docs/PROGRESS.md`](docs/PROGRESS.md) and the manual matrix is
+  [`docs/manual-tests/linux.md`](docs/manual-tests/linux.md).
+* On Linux, file names that are not valid UTF-8 are shared (shown with a replacement character, downloaded
+  byte-exact), and names that differ only in case are separate files, so a ZIP of such a pair can collide when
+  extracted on macOS or Windows. `alchemydrop get` saves bad bytes as `%XX`.
 
 ## Troubleshooting
 
@@ -109,7 +133,10 @@ cargo xtask web                          # install npm deps + build the web bund
 cargo run -p alchemydrop-cli -- share ./some-folder
 cargo xtask ci                           # fmt, web checks, clippy, tests, headless build, type sync, deny/audit
 cargo xtask dist [--target <triple>]     # release binary -> target/dist/
-sh scripts/test-install.sh               # install.sh against a locally served fake release
+sh scripts/test-install.sh               # install.sh against a locally served fake release (macOS + Linux flavours)
+sh scripts/smoke-test.sh --ui-fallback target/debug/alchemydrop   # --version, doctor, share, healthz, get, --ui fallback
+cargo xtask dist --target x86_64-unknown-linux-musl --headless    # static headless build (needs musl-tools)
+cargo xtask verify-static target/dist/alchemydrop-x86_64-unknown-linux-musl
 cargo +nightly fuzz run --fuzz-dir fuzz vfs_resolve   # also range_header, zip_plan_names, manifest_line_parse, url_fragment_parse
 ```
 
@@ -125,9 +152,9 @@ crates/server  axum routers + embedded web assets + DTOs (ts-rs -> web/src/share
 crates/client  `alchemydrop get` engine
 crates/gui     Tauri v2 window as a library (feature "gui")
 crates/cli     the `alchemydrop` binary (share, get, doctor, cert, config)
-xtask          cargo xtask {web, ci, gen-types, dist, bench}
+xtask          cargo xtask {web, ci, gen-types, dist, verify-static, bench}
 fuzz           cargo-fuzz targets and seed corpora
-scripts        install.sh and its test
+scripts        install.sh, its test, and the per-binary smoke test
 web            React + TS + Vite: receiver / admin / desktop bundles
 docs           user guides, architecture, security review, PROGRESS.md, ADRs, phase prompts
 ```

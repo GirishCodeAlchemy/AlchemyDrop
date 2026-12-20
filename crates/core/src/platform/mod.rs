@@ -7,12 +7,20 @@
 
 #![allow(unsafe_code)]
 
+pub mod linux;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{advise_sequential, has_hidden_flag, open_read_nofollow, read_exact_at, FileId};
+pub use unix::{
+    advise_sequential, advise_sequential_checked, has_hidden_flag, open_read_nofollow,
+    read_exact_at, FileId,
+};
 
 #[cfg(not(unix))]
 mod fallback;
 #[cfg(not(unix))]
-pub use fallback::{advise_sequential, has_hidden_flag, open_read_nofollow, read_exact_at, FileId};
+pub use fallback::{
+    advise_sequential, advise_sequential_checked, has_hidden_flag, open_read_nofollow,
+    read_exact_at, FileId,
+};

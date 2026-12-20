@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "ok": true,
+  "build": {
+    "version": "1.0.0",
+    "git_hash": "abc123def",
+    "build_date": "2026-12-19",
+    "features": "gui,tls",
+    "os": "Ubuntu 22.04.4 LTS",
+    "arch": "x86_64"
+  },
+  "checks": [
+    {
+      "id": "interfaces",
+      "title": "Network interfaces",
+      "status": "ok",
+      "summary": "sharing on en0 (192.168.1.20)",
+      "fix": "Several interfaces qualify; use --iface NAME to pick another one.",
+      "details": [
+        "en0 192.168.1.20 (chosen, default route)",
+        "utun3 10.8.0.2 (looks like a VPN)"
+      ]
+    },
+    {
+      "id": "ports",
+      "title": "Ports",
+      "status": "ok",
+      "summary": "47800 and 47801 are free on 192.168.1.20 / 127.0.0.1",
+      "details": [
+        "192.168.1.20:47800 (receiver) is free",
+        "127.0.0.1:47801 (dashboard) is free"
+      ]
+    },
+    {
+      "id": "local_reachability",
+      "title": "Reachable on its own LAN address",
+      "status": "ok",
+      "summary": "this computer can connect to a listener on 192.168.1.20"
+    },
+    {
+      "id": "firewall",
+      "title": "Linux firewall (ufw / firewalld)",
+      "status": "warn",
+      "summary": "ufw is active and does not allow 47800/tcp",
+      "fix": "allow it with `sudo ufw allow 47800/tcp` (or, to limit it to your LAN, `sudo ufw allow from <your LAN subnet> to any port 47800 proto tcp`)",
+      "details": [
+        "ufw: devices on your network will not be able to connect until the port is allowed.",
+        "doctor only suggests these commands; it never changes a firewall rule."
+      ]
+    },
+    {
+      "id": "peer_reachability",
+      "title": "Other devices can reach this computer",
+      "status": "skip",
+      "summary": "not tested (it needs a second device)",
+      "fix": "Run `alchemydrop doctor --probe` and open the link it prints on a phone or another laptop."
+    },
+    {
+      "id": "disk_read",
+      "title": "Disk read speed",
+      "status": "skip",
+      "summary": "not tested",
+      "fix": "Run `alchemydrop doctor --disk /path/to/a/large/file` to measure it."
+    },
+    {
+      "id": "tls_identity",
+      "title": "TLS identity (--tls)",
+      "status": "ok",
+      "summary": "no certificate yet; one is created the first time you run `share --tls`",
+      "details": [
+        "will be stored in /home/u/.config/alchemydrop/identity"
+      ]
+    },
+    {
+      "id": "config",
+      "title": "Configuration",
+      "status": "ok",
+      "summary": "no config file (/home/u/.config/alchemydrop/config.toml would be used); built-in defaults apply",
+      "details": [
+        "iface = (default)",
+        "port = 48000"
+      ]
+    },
+    {
+      "id": "webkitgtk",
+      "title": "WebKitGTK (native window for --ui)",
+      "status": "warn",
+      "summary": "this is the GUI build, but WebKitGTK 4.1 / GTK 3 were not found in the library cache",
+      "fix": "sudo apt install libwebkit2gtk-4.1-0, or use the headless build (alchemydrop-headless-*-musl.tar.gz), which needs neither"
+    },
+    {
+      "id": "wsl",
+      "title": "Windows Subsystem for Linux",
+      "status": "warn",
+      "summary": "running under WSL; its default NAT networking usually hides this machine from the LAN, so other devices will not reach a share",
+      "fix": "use the native Windows build (planned for v1.2), or share from the Windows side; WSL's 'mirrored' networking mode may also work but has not been tested with AlchemyDrop.",
+      "details": [
+        "The address shown by `share` belongs to a virtual network inside Windows."
+      ]
+    },
+    {
+      "id": "versions",
+      "title": "Versions",
+      "status": "ok",
+      "summary": "alchemydrop 1.0.0 (abc123def, 2026-12-19), features: gui,tls, Ubuntu 22.04.4 LTS x86_64"
+    }
+  ]
+}

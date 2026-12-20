@@ -59,3 +59,11 @@ pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()>
 
 /// Read-ahead hint; a no-op until M9.
 pub fn advise_sequential(_file: &File) {}
+
+/// Read-ahead hint that reports failure; always `Ok` until M9.
+///
+/// # Errors
+/// Never, until M9.
+pub fn advise_sequential_checked(_file: &File) -> io::Result<()> {
+    Ok(())
+}

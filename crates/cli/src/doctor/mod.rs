@@ -8,10 +8,12 @@
 //! * [`checks`] the rules (pure; unit-tested with injected facts);
 //! * [`system`] reads the facts from this computer;
 //! * [`probe`] the `--probe` listener that waits for a second device;
-//! * [`disk`] the `--disk` read-speed test.
+//! * [`disk`] the `--disk` read-speed test;
+//! * [`linux`] the Linux additions (ufw/firewalld, WebKitGTK, WSL).
 
 pub mod checks;
 pub mod disk;
+pub mod linux;
 pub mod model;
 pub mod probe;
 pub mod system;
@@ -62,6 +64,7 @@ async fn gather(args: &DoctorArgs) -> Facts {
         tls: system::tls(),
         config: system::config(),
         build: system::build(),
+        linux: system::linux(),
         now_unix: i64::try_from(util::unix_secs(SystemTime::now())).unwrap_or(i64::MAX),
     };
     let lan_ip = checks::select(&facts).ok().map(|s| s.chosen.ip);

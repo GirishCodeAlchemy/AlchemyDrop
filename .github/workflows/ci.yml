@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-22.04]
+        os: [macos-14, ubuntu-22.04, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
 
@@ -48,14 +48,34 @@ jobs:
       - name: Full gate
         run: cargo xtask ci
 
-  headless-linux:
-    name: headless build (no WebKit installed)
-    runs-on: ubuntu-22.04
+  # The static headless flavour: built with musl for both architectures, proven
+  # static with `file` + `ldd`, smoke tested, and its dependency tree must hold no
+  # GUI crate (`xtask ci` checks that on every OS with `cargo tree --target all`).
+  headless-musl:
+    name: headless musl (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: x86_64, triple: x86_64-unknown-linux-musl }
+          - { os: ubuntu-22.04-arm, arch: aarch64, triple: aarch64-unknown-linux-musl }
+    env:
+      # aws-lc-sys needs a C compiler for the musl target
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v4
 
+      - name: musl C toolchain (no WebKitGTK or GTK is installed in this job)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
       - name: Rust toolchain (from rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.triple }}
 
       - uses: actions/setup-node@v4
         with:
@@ -64,15 +84,49 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.triple }}
 
       - name: Build web assets
         run: cargo xtask web
 
-      - name: Build headless binary (proves the `gui` feature gate)
-        run: cargo build -p alchemydrop-cli --no-default-features --features tls
+      - name: Build the headless binary
+        run: cargo xtask dist --target ${{ matrix.triple }} --headless
 
-      - name: Smoke test
-        run: ./target/debug/alchemydrop --help
+      - name: Fully static (file + ldd)
+        run: cargo xtask verify-static target/dist/alchemydrop-${{ matrix.triple }}
+
+      - name: Smoke test (--version, doctor --json, share + /healthz, get, --ui fallback)
+        run: sh scripts/smoke-test.sh --ui-fallback target/dist/alchemydrop-${{ matrix.triple }}
+
+      - name: CLI tests against the musl build
+        run: cargo test -p alchemydrop-cli --no-default-features --features tls --target ${{ matrix.triple }}
+
+  # Fedora has a different libc build, WebKitGTK packaging and firewall (firewalld).
+  fedora:
+    name: gate (fedora 40)
+    runs-on: ubuntu-22.04
+    container: fedora:40
+    steps:
+      - name: System packages
+        run: |
+          dnf install -y gcc gcc-c++ make git curl file python3 pkgconf-pkg-config \
+            webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
+            openssl-devel nodejs npm which
+
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          . "$HOME/.cargo/env"
+          rustup show active-toolchain || rustup toolchain install
+
+      - name: Build web assets, test the whole workspace
+        run: |
+          . "$HOME/.cargo/env"
+          cargo xtask web
+          cargo test --workspace --all-features
 
   shellcheck:
     name: install.sh (ShellCheck + tests)
@@ -81,9 +135,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: ShellCheck
-        run: shellcheck scripts/install.sh scripts/test-install.sh
+        run: shellcheck scripts/install.sh scripts/test-install.sh scripts/smoke-test.sh
 
-      - name: install.sh against a locally served fake release
+      - name: install.sh against a locally served fake release (macOS and Linux flavours)
         run: sh scripts/test-install.sh
 
   # Fuzzing needs a nightly toolchain, so it runs outside the pinned-toolchain gate.

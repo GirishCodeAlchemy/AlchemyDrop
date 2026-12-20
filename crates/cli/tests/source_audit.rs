@@ -134,6 +134,10 @@ const FS_ALLOWED: &[(&str, &str)] = &[
         "cli/src/doctor/system.rs",
         "doctor reads permission bits and /etc/os-release",
     ),
+    (
+        "cli/src/doctor/linux.rs",
+        "doctor reads /proc/version, /etc/os-release and the library directories (read only, 64 KiB cap)",
+    ),
 ];
 
 /// Calls that take a path (opening a handle on it counts, importing the `File` type does not).

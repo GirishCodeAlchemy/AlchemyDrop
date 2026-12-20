@@ -8,7 +8,12 @@
 //! * characters illegal on Windows (`< > : " | ? * \`) become `_`;
 //! * Windows reserved device names (`CON`, `NUL`, `COM1`, … also with an
 //!   extension) get a `_` prefix; trailing dots and spaces become `_`;
-//! * components are limited to what still fits the `.alchemydrop-part` suffix in 255 bytes.
+//! * components are limited to what still fits the `.alchemydrop-part` suffix in 255 bytes;
+//! * a sender on Linux may share names that are not valid UTF-8; the manifest
+//!   escapes each bad byte as U+FDD0 plus two hex digits (ADR 0006). Locally
+//!   such a byte is written as `%XX` (macOS and Windows cannot store the raw
+//!   byte, and U+FDD0 itself is a noncharacter that macOS refuses), so
+//!   `caf<FDD0>e9.txt` is saved as `caf%E9.txt`.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -73,15 +78,70 @@ fn is_reserved(stem: &str) -> bool {
             && s.as_bytes()[3] != b'0')
 }
 
+/// Escape character of non-UTF-8 names (mirrors `alchemydrop_core::vfs::names::ESCAPE`).
+const ESCAPE: char = '\u{FDD0}';
+
+/// Unicode noncharacters (`U+FDD0..=U+FDEF` and the last two code points of
+/// every plane): macOS refuses them in file names, so they are replaced.
+fn is_noncharacter(c: char) -> bool {
+    let v = u32::from(c);
+    (0xFDD0..=0xFDEF).contains(&v) || v & 0xFFFE == 0xFFFE
+}
+
+/// Turns the sender's escapes into `%XX` and replaces noncharacters.
+/// Returns the text and whether anything changed.
+fn localise(raw: &str) -> (String, bool) {
+    if !raw.chars().any(|c| c == ESCAPE || is_noncharacter(c)) {
+        return (raw.to_owned(), false);
+    }
+    // Rebuild the sender's bytes: escapes become their byte, text stays UTF-8.
+    let mut bytes: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        let escaped = (c == ESCAPE)
+            .then(|| {
+                let mut ahead = chars.clone();
+                let hi = ahead.next()?.to_digit(16)?;
+                let lo = ahead.next()?.to_digit(16)?;
+                Some((u8::try_from(hi * 16 + lo).ok()?, ahead))
+            })
+            .flatten();
+        if let Some((b, rest)) = escaped {
+            bytes.push(b);
+            chars = rest;
+        } else {
+            let mut buf = [0u8; 4];
+            let c = if is_noncharacter(c) { '_' } else { c };
+            bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.extend(
+            chunk
+                .valid()
+                .chars()
+                .map(|c| if is_noncharacter(c) { '_' } else { c }),
+        );
+        for b in chunk.invalid() {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    (out, true)
+}
+
 /// Sanitises one component. `None` means "reject".
 fn clean_component(raw: &str) -> Result<(String, bool), Rejected> {
+    // Escapes first: an escaped `.`, `/` or NUL must meet the checks below.
+    let (raw, mut changed) = localise(raw);
+    let raw = raw.as_str();
     if raw.is_empty() || raw == "." || raw == ".." {
         return Err(Rejected::Traversal);
     }
     if raw.chars().any(char::is_control) {
         return Err(Rejected::ControlChars);
     }
-    let mut changed = false;
     let mut out: String = raw
         .chars()
         .map(|c| {
@@ -190,6 +250,27 @@ mod tests {
         assert_eq!(ok("CONSOLE").display(), "CONSOLE");
         assert_eq!(ok("name.").display(), "name_");
         assert_eq!(ok("name ").display(), "name_");
+    }
+
+    #[test]
+    fn senders_escaped_bytes_become_percent_codes_locally() {
+        let p = ok("dir/caf\u{FDD0}e9.txt");
+        assert_eq!(p.display(), "dir/caf%E9.txt");
+        assert!(p.changed);
+        assert_eq!(ok("\u{FDD0}ff\u{FDD0}fe").display(), "%FF%FE");
+        // a literal U+FDD0 in a valid name (escaped as its three bytes) is not storable on macOS
+        assert_eq!(ok("a\u{FDD0}ef\u{FDD0}b7\u{FDD0}90b").display(), "a_b");
+        assert_eq!(ok("a\u{FFFF}b").display(), "a_b");
+        // a broken escape never panics and never writes an escape character
+        assert_eq!(ok("a\u{FDD0}").display(), "a_");
+        assert_eq!(ok("a\u{FDD0}zz").display(), "a_zz");
+        // escapes cannot smuggle separators or dots past the component checks
+        assert_eq!(ok("a\u{FDD0}2fb").display(), "a_b");
+        assert_eq!(
+            sanitize_vpath("\u{FDD0}2e\u{FDD0}2e"),
+            Err(Rejected::Traversal)
+        );
+        assert_eq!(sanitize_vpath("x/\u{FDD0}00"), Err(Rejected::ControlChars));
     }
 
     #[test]
