@@ -25,7 +25,13 @@ The receiver pages are the same whatever the sender runs on, so the browser rows
 v1.1 is the sender side. The server tests do not depend on the sender OS, but the Linux-specific behaviour (non-UTF-8
 and case-sensitive names, `O_NOFOLLOW`, firewall detection, flavour selection) has only been compiled and fixture-tested
 on a Mac. The checks are listed in [`docs/manual-tests/linux.md`](manual-tests/linux.md), including the cross transfers
-(Linux sender to a Mac browser, Mac sender to `alchemydrop get` on Linux). None has been run yet.
+(Linux sender to a Mac browser, Mac sender to `alchemydrop get` on Linux). The cross transfers have not been run.
+
+Container evidence (2026-12-22, podman aarch64 Debian 12 / Alpine 3.20 VM, not bare metal, no browser involved): on a
+Linux file system the server tests for non-UTF-8 names, case-only siblings, hidden/symlink exclusion and `O_NOFOLLOW`
+ran and pass (🤖 level, same as the other server rows); `alchemydrop get` between two Linux containers is byte-identical
+over HTTP and over `--tls` with the pinned fingerprint and resumes after `kill -9`. This says nothing about any browser
+cell above, the WebKitGTK window, a real LAN or x86_64.
 
 ## Windows sender (v1.2)
 

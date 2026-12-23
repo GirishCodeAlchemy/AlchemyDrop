@@ -126,6 +126,11 @@ impl Api {
                 .map_err(|e| GetError::Runtime(format!("TLS setup failed: {e}")))?;
             flag = f;
             builder = builder.tls_backend_preconfigured(config);
+        } else {
+            // No TLS is involved: do not let reqwest load system roots (see the doc).
+            let config = pin::plain_http_config()
+                .map_err(|e| GetError::Runtime(format!("TLS setup failed: {e}")))?;
+            builder = builder.tls_backend_preconfigured(config);
         }
         let client = builder.build().map_err(|e| {
             GetError::Runtime(format!(

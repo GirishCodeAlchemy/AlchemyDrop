@@ -63,7 +63,8 @@ Start with `alchemydrop doctor` on the **sender**. It checks, and never changes,
 * **Odd file names.** Names that are not valid UTF-8 show with a replacement character and download byte-exact; two such
   names that look alike are two files. Names that differ only in case (`Report.txt`, `report.txt`) are two files and two
   ZIP entries, and extracting that ZIP on macOS or Windows may overwrite one with the other. `alchemydrop get` saves
-  invalid bytes as `%XX` (`caf%E9.txt`).
+  invalid bytes as `%XX` (`caf%E9.txt`). It also refuses to save two names that differ only in case on any OS: the first arrives, the other is reported as
+  failed ("another file maps to the same name on this computer", exit 7); fetch that one with the browser.
 
 ## Windows
 

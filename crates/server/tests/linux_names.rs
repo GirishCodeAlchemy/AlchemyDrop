@@ -134,7 +134,11 @@ async fn non_utf8_file_names_round_trip_over_http() {
     assert_eq!(twin.body, b"utf-8 bytes");
 
     // a directory with bad bytes can be entered
-    let dir = entries.iter().find(|e| e["kind"] == "dir").unwrap();
+    // (the harness also creates a `docs` directory, so pick the one with the bad byte)
+    let dir = entries
+        .iter()
+        .find(|e| e["kind"] == "dir" && e["name"].as_str().unwrap().contains('\u{FFFD}'))
+        .unwrap_or_else(|| panic!("no lossy directory in {entries:?}"));
     let inner = h
         .get_authed(
             &cookie,

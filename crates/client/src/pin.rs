@@ -123,6 +123,25 @@ pub fn client_config(trust: Trust) -> Result<(ClientConfig, Arc<AtomicBool>), Er
     Ok((config, mismatch))
 }
 
+/// TLS settings for a client that only ever talks plain `http`.
+///
+/// reqwest builds its TLS backend even for `http` URLs and, by default, loads
+/// the operating system's root certificates; a machine without a CA bundle
+/// (a bare Debian container, a static musl binary on a minimal server) then
+/// fails with "builder error" before a single byte is sent. This config has an
+/// empty root store, so nothing is read from the system, and no HTTPS
+/// connection can succeed with it (HTTPS links use [`client_config`]).
+///
+/// # Errors
+/// A rustls error if the crypto provider rejects the protocol versions.
+pub fn plain_http_config() -> Result<ClientConfig, Error> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
