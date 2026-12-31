@@ -1,0 +1,249 @@
+# NOTE: the actions below are the public ones. On GitHub Enterprise, point them at your
+# organisation's mirrored copies (or allow-list them) before enabling this workflow.
+name: ci
+
+on:
+  push:
+    branches: [main, "phase/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    name: gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-22.04, ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI build dependencies (Tauri / WebKitGTK)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+
+      # `cargo xtask ci` ends with cargo deny, cargo audit and npm audit.
+      - name: Supply-chain tools (cargo-deny, cargo-audit)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+
+      - name: Full gate
+        run: cargo xtask ci
+
+  # Windows binary: static CRT, embedded icon/version/manifest, smoke tested with
+  # PowerShell (the full `cargo xtask ci` gate runs in the `gate` job above), plus the
+  # installer: PSScriptAnalyzer and scripts/test-install.ps1 against a local fake release.
+  windows:
+    name: windows (build, smoke test, installer)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build web assets
+        run: cargo xtask web
+
+      - name: Build the release binary
+        run: cargo xtask dist --target x86_64-pc-windows-msvc
+
+      - name: No Visual C++ runtime dependency (static CRT)
+        shell: pwsh
+        run: |
+          $bin = 'target\dist\alchemydrop-x86_64-pc-windows-msvc.exe'
+          $dumpbin = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $deps = & $dumpbin.FullName /dependents $bin | Out-String
+          Write-Output $deps
+          if ($deps -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw 'the binary depends on the Visual C++ / UCRT runtime DLLs' }
+
+      - name: Smoke test (--version, doctor --json, share + /healthz, get)
+        shell: pwsh
+        run: scripts\smoke-test.ps1 -Binary target\dist\alchemydrop-x86_64-pc-windows-msvc.exe -UiFallback
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Warning, Error
+          $results | Format-Table -AutoSize | Out-String | Write-Output
+          if ($results) { throw "PSScriptAnalyzer reported $($results.Count) finding(s)" }
+
+      - name: install.ps1 against a locally built fake release
+        shell: pwsh
+        run: scripts\test-install.ps1
+
+  # The static headless flavour: built with musl for both architectures, proven
+  # static with `file` + `ldd`, smoke tested, and its dependency tree must hold no
+  # GUI crate (`xtask ci` checks that on every OS with `cargo tree --target all`).
+  headless-musl:
+    name: headless musl (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: x86_64, triple: x86_64-unknown-linux-musl }
+          - { os: ubuntu-22.04-arm, arch: aarch64, triple: aarch64-unknown-linux-musl }
+    env:
+      # aws-lc-sys needs a C compiler for the musl target
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: musl C toolchain (no WebKitGTK or GTK is installed in this job)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.triple }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.triple }}
+
+      - name: Build web assets
+        run: cargo xtask web
+
+      - name: Build the headless binary
+        run: cargo xtask dist --target ${{ matrix.triple }} --headless
+
+      - name: Fully static (file + ldd)
+        run: cargo xtask verify-static target/dist/alchemydrop-${{ matrix.triple }}
+
+      - name: Smoke test (--version, doctor --json, share + /healthz, get, --ui fallback)
+        run: sh scripts/smoke-test.sh --ui-fallback target/dist/alchemydrop-${{ matrix.triple }}
+
+      - name: CLI tests against the musl build
+        run: cargo test -p alchemydrop-cli --no-default-features --features tls --target ${{ matrix.triple }}
+
+  # Fedora has a different libc build, WebKitGTK packaging and firewall (firewalld).
+  fedora:
+    name: gate (fedora 40)
+    runs-on: ubuntu-22.04
+    container: fedora:40
+    steps:
+      - name: System packages
+        run: |
+          dnf install -y gcc gcc-c++ make git curl file python3 pkgconf-pkg-config \
+            webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
+            openssl-devel nodejs npm which
+
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          . "$HOME/.cargo/env"
+          rustup show active-toolchain || rustup toolchain install
+
+      - name: Build web assets, test the whole workspace
+        run: |
+          . "$HOME/.cargo/env"
+          cargo xtask web
+          cargo test --workspace --all-features
+
+  shellcheck:
+    name: install.sh (ShellCheck + tests)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: shellcheck scripts/install.sh scripts/test-install.sh scripts/smoke-test.sh
+
+      - name: install.sh against a locally served fake release (macOS and Linux flavours)
+        run: sh scripts/test-install.sh
+
+  # Fuzzing needs a nightly toolchain, so it runs outside the pinned-toolchain gate.
+  # Every push: a 10 second smoke run per target. Pull requests to main: 5 minutes
+  # per target. The corpus is cached between runs; crashes are uploaded and must
+  # become regression unit tests before merging.
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - vfs_resolve
+          - range_header
+          - zip_plan_names
+          - manifest_line_parse
+          - url_fragment_parse
+    env:
+      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && '300' || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            fuzz
+
+      - name: Corpus cache
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz ${{ matrix.target }} for ${{ env.FUZZ_SECONDS }} s
+        run: |
+          mkdir -p "fuzz/corpus/${{ matrix.target }}"
+          if [ -d "fuzz/corpus-seeds/${{ matrix.target }}" ]; then
+            cp -n fuzz/corpus-seeds/${{ matrix.target }}/* "fuzz/corpus/${{ matrix.target }}/" || true
+          fi
+          cargo +nightly fuzz run --fuzz-dir fuzz "${{ matrix.target }}" -- \
+            -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}

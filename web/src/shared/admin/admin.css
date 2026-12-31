@@ -1,0 +1,347 @@
+/* Sender dashboard. Uses the shared tokens; nothing here is specific to the browser build. */
+.center-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: var(--space-4);
+}
+
+.adm-shell {
+  min-height: 100vh;
+}
+.adm-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.adm-title {
+  margin: 0;
+  font-size: 20px;
+}
+.adm-header-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.adm-speed {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.adm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 13px;
+}
+.adm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.adm-pill-open .adm-dot {
+  background: var(--success);
+}
+.adm-pill-closed .adm-dot {
+  background: var(--danger);
+}
+
+.adm-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: var(--space-5);
+}
+.adm-card {
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.adm-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.adm-card-title {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.adm-h3 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 15px;
+}
+.adm-muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.adm-error {
+  margin: 0;
+  color: var(--danger);
+}
+.adm-ended {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+.adm-confirm {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+}
+.adm-confirm p {
+  margin: 0 0 var(--space-2);
+}
+
+.adm-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 640px;
+}
+.adm-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.adm-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.adm-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.adm-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.adm-shell input[type='text'],
+.adm-shell input[type='password'],
+.adm-shell input[type='number'],
+.adm-shell input:not([type]),
+.adm-shell select {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.adm-row > input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}
+.adm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.adm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-2) 2px var(--space-3);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.adm-chip-x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.adm-link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: flex-start;
+  margin-top: var(--space-3);
+}
+.adm-link-main {
+  flex: 1;
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.adm-url {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.adm-qr {
+  background: #fff;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.adm-roots {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.adm-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+}
+.adm-setting {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: var(--space-3);
+}
+.adm-setting dt {
+  color: var(--text-muted);
+}
+.adm-setting dd {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.adm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.adm-table th,
+.adm-table td {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+.adm-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.adm-transfers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.adm-transfer progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
+}
+.adm-transfer-head,
+.adm-transfer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.adm-transfer-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.adm-details {
+  margin-top: var(--space-4);
+}
+.adm-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.adm-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.adm-log-scroll {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.adm-log-row {
+  display: grid;
+  grid-template-columns: 80px 120px 140px 130px 1fr 80px 100px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  font-size: 13px;
+}
+.adm-log-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.adm-log-head {
+  color: var(--text-muted);
+  font-weight: 600;
+  min-height: 30px;
+}
+.adm-log-empty {
+  padding: var(--space-3);
+}
+
+@media (max-width: 720px) {
+  .adm-main {
+    padding: var(--space-3);
+  }
+  .adm-setting {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+  .adm-table thead {
+    display: none;
+  }
+  .adm-table tr {
+    display: block;
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .adm-table td {
+    display: flex;
+    justify-content: space-between;
+    border: 0;
+  }
+  .adm-table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+  }
+}

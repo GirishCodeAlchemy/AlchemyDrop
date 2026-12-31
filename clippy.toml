@@ -1,0 +1,12 @@
+# AGENTS.md §2.1: served files are never loaded into memory.
+# Tests may use these (they carry #![allow(clippy::disallowed_methods)]).
+disallowed-methods = [
+    { path = "std::fs::read", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "std::fs::read_to_string", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "std::io::Read::read_to_end", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "std::io::Read::read_to_string", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "tokio::fs::read", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "tokio::fs::read_to_string", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "tokio::io::AsyncReadExt::read_to_end", reason = "never load a served file into memory; stream with bounded buffers" },
+    { path = "tokio::io::AsyncReadExt::read_to_string", reason = "never load a served file into memory; stream with bounded buffers" },
+]

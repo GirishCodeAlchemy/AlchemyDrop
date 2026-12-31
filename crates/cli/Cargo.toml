@@ -1,0 +1,52 @@
+[package]
+name = "alchemydrop-cli"
+description = "The `alchemydrop` command-line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "alchemydrop"
+path = "src/main.rs"
+
+[features]
+default = ["gui", "tls"]
+gui = ["dep:alchemydrop-gui"]
+tls = ["alchemydrop-server/tls"]
+
+[dependencies]
+alchemydrop-core.workspace = true
+alchemydrop-server.workspace = true
+alchemydrop-client.workspace = true
+alchemydrop-gui = { workspace = true, optional = true }
+anyhow.workspace = true
+base64.workspace = true
+clap.workspace = true
+indicatif.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+qrcode.workspace = true
+ratatui.workspace = true
+rpassword.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+webbrowser.workspace = true
+
+[build-dependencies]
+# Icon, version information and manifest of alchemydrop.exe (already in the
+# tree through tauri-build). Only used when building on Windows.
+tauri-winres = "0.3"
+
+[dev-dependencies]
+assert_cmd.workspace = true
+sha2.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true

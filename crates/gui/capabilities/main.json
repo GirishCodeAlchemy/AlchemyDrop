@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Main window: the admin commands of this app and event listening. Native dialogs, the clipboard and the default browser are used from Rust only and are not granted here.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-admin-info",
+    "allow-admin-list-shares",
+    "allow-admin-create-share",
+    "allow-admin-update-share",
+    "allow-admin-stop-share",
+    "allow-admin-kick",
+    "allow-admin-status",
+    "allow-admin-access-log",
+    "allow-pick-paths",
+    "allow-copy-text",
+    "allow-open-receiver-url",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}
